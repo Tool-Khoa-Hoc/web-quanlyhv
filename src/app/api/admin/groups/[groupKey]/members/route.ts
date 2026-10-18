@@ -22,13 +22,24 @@ export const dynamic = "force-dynamic";
 
 const VALID_ROLES: ApiGroupRole[] = ["OWNER", "MANAGER", "MEMBER"];
 
+// Giải mã path param an toàn: chuỗi encoding lỗi thì dùng giá trị thô,
+// validation phía dưới (isValidGroupKey) sẽ trả 400 thay vì 500 unhandled.
+function decodeKey(value: string | null | undefined): string {
+  if (!value) return "";
+  try {
+    return decodeURIComponent(value).trim();
+  } catch {
+    return value.trim();
+  }
+}
+
 // GET /api/admin/groups/:groupKey/members → danh sách thành viên thật của nhóm.
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ groupKey: string }> },
 ) {
   const { groupKey } = await params;
-  const rawGroupKey = decodeURIComponent(groupKey).trim();
+  const rawGroupKey = decodeKey(groupKey);
   if (!isValidGroupKey(rawGroupKey)) {
     return NextResponse.json({ error: "Google Group không hợp lệ." }, { status: 400 });
   }
@@ -73,7 +84,7 @@ export async function POST(
   { params }: { params: Promise<{ groupKey: string }> },
 ) {
   const { groupKey } = await params;
-  const decodedGroupKey = decodeURIComponent(groupKey).trim();
+  const decodedGroupKey = decodeKey(groupKey);
   if (!isValidGroupKey(decodedGroupKey)) {
     return NextResponse.json({ error: "Google Group không hợp lệ." }, { status: 400 });
   }
@@ -142,3 +153,4 @@ export async function POST(
     return NextResponse.json({ error: message }, { status });
   }
 }
+

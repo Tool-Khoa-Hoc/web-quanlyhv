@@ -1,32 +1,40 @@
 :root {
-  --bg: #f8fafc;
+  /* Hệ token duy nhất — gộp từ 3 khối :root (giá trị = khối sau thắng khối trước). */
+  --bg: #f3f6f1;
   --surface: #ffffff;
-  --surface-2: #f7f9fc;
-  --text: #111827;
-  --muted: #6b7280;
-  --border: #e5e7eb;
-  --border-strong: #d6dbe4;
-  --blue: #1f6feb;
-  --blue-strong: #0f5bd7;
-  --blue-soft: #eff4ff;
-  --green: #16a34a;
-  --green-soft: #ecfdf3;
-  --amber: #d97706;
-  --amber-soft: #fff7ed;
-  --red: #dc2626;
-  --red-soft: #fef2f2;
-  /* Gradient nhấn dùng cho brand, nút chính, icon */
-  --grad-blue: linear-gradient(135deg, #2f7df6 0%, #1f6feb 58%, #1557d6 100%);
-  --grad-surface: #ffffff;
-  /* Hệ đổ bóng nhiều lớp cho chiều sâu mềm mại */
-  --shadow-xs: 0 1px 2px rgba(17, 24, 39, 0.04);
-  --shadow-sm: 0 1px 3px rgba(17, 24, 39, 0.05);
-  --shadow-md: 0 10px 28px rgba(17, 24, 39, 0.08);
-  --shadow-lg: 0 22px 56px rgba(17, 24, 39, 0.12);
-  --shadow: var(--shadow-lg);
-  --ring: 0 0 0 3px rgba(31, 111, 235, 0.18);
-  --radius: 10px;
-  --radius-sm: 8px;
+  --surface-2: #e8f0eb;
+  --text: #172b27;
+  --muted: #6b7b75;
+  --border: #dce6df;
+  --border-strong: #b9cbc1;
+  --blue: #0f766e;
+  --blue-strong: #0b5e58;
+  --blue-soft: #ddf2ea;
+  --green: #138a65;
+  --green-soft: #e2f5ed;
+  --amber: #b7791f;
+  --amber-soft: #f5ebcf;
+  --red: #b94a48;
+  --red-soft: #fae9e5;
+  --grad-blue: #147d72;
+  --grad-surface: #fbfbf4;
+  --shadow-xs: 0 1px 2px rgba(16, 32, 27, 0.04);
+  --shadow-sm: 0 8px 20px rgba(16, 32, 27, 0.06);
+  --shadow-md: 0 18px 40px rgba(16, 32, 27, 0.09);
+  --shadow-lg: 0 30px 70px rgba(16, 32, 27, 0.14);
+  --shadow: var(--shadow-md);
+  --ring: 0 0 0 3px rgba(15, 118, 110, 0.22);
+  --radius: 14px;
+  --radius-sm: 10px;
+  --forest: #10201b;
+  --forest-2: #1b332c;
+  --forest-line: rgba(228, 245, 238, 0.11);
+  --gold: #c89b3c;
+  --gold-strong: #a5741d;
+  --gold-soft: #f5ebcf;
+  --gold-line: rgba(201, 146, 46, 0.55);
+  /* Font hiển thị chỉ cho SỐ lớn — cảm giác bảng tỉ số */
+  --font-display: "Space Grotesk", var(--font-be-vietnam), "Segoe UI", sans-serif;
   color-scheme: light;
 }
 
@@ -41,13 +49,9 @@ body {
 
 body {
   margin: 0;
-  background: var(--bg);
-  background-attachment: fixed;
-  color: var(--text);
-  font-family:
-    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 14px;
   letter-spacing: 0;
+  line-height: 1.5;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -1521,9 +1525,6 @@ button:disabled {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #f8fafc;
-  color: #475569;
-  font-size: 12px;
   font-weight: 750;
   text-align: left;
 }
@@ -1531,12 +1532,11 @@ button:disabled {
 .data-table th,
 .data-table td {
   padding: 12px 10px;
-  border-bottom: 1px solid #edf2f7;
   vertical-align: middle;
 }
 
-.data-table tbody tr:hover {
-  background: #fbfdff;
+.data-table td {
+  overflow-wrap: anywhere;
 }
 
 .data-table strong,
@@ -1548,10 +1548,6 @@ button:disabled {
   margin-top: 4px;
   color: var(--muted);
   font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.data-table td {
   overflow-wrap: anywhere;
 }
 
@@ -1567,12 +1563,16 @@ button:disabled {
   text-align: center;
 }
 
-.empty-table-row td {
-  padding: 14px 10px !important;
+/* Class lặp 2 lần để thắng các rule .*-table td trong @media (max-width: 680px)
+   mà không cần !important — cùng match đúng các phần tử như selector cũ. */
+.empty-table-row.empty-table-row td {
+  padding: 14px 10px;
 }
 
-.numeric {
-  text-align: right !important;
+.numeric,
+td.numeric,
+th.numeric {
+  text-align: right;
 }
 
 .money-cell {
@@ -3039,9 +3039,9 @@ button:disabled {
     width: 100%;
   }
 
-  .member-table th,
-  .member-table td {
-    width: 100% !important;
+  .member-table.member-table th,
+  .member-table.member-table td {
+    width: 100%;
   }
 
   .member-table tr {
@@ -3201,7 +3201,7 @@ button:disabled {
     gap: 12px;
     padding: 8px 0;
     border-bottom: 1px solid #f1f5f9;
-    text-align: right !important;
+    text-align: right;
   }
 
   .cashflow-period-table tr td:last-child,
@@ -3231,7 +3231,7 @@ button:disabled {
   .cashflow-period-table .empty-table-row td,
   .expense-table .empty-table-row td {
     display: block;
-    text-align: center !important;
+    text-align: center;
   }
 
   .cashflow-period-table .empty-table-row td::before,
@@ -3434,76 +3434,8 @@ button:disabled {
   background: var(--red-soft);
 }
 
-/* ============================================================
-   HỆ THIẾT KẾ "BẢNG ĐẤU" — nguồn chân lý duy nhất cho màu/độ bóng.
-   Ẩn dụ: đấu trường học tập nhìn từ trên = các vòng đồng tâm; tiền
-   thắng cuộc = huy chương vàng. Nền ngà ấm, bề mặt rêu sâu, và một
-   sắc VÀNG VÔ ĐỊCH dùng tiết chế cho các điểm nhấn (signature).
-   Khối này ghi đè hệ token xanh dương cũ ở đầu file.
-   ============================================================ */
-:root {
-  /* Nền & bề mặt — ngà ấm, không phải trắng lạnh */
-  --bg: #f1f2ec;
-  --surface: #fbfbf4;
-  --surface-2: #eaece2;
-  --text: #16211d;
-  --muted: #63706a;
-  --border: #dde2d7;
-  --border-strong: #cbd2c5;
-
-  /* Rêu — sidebar, thẻ nhà vô địch, mực chữ đậm */
-  --forest: #12241f;
-  --forest-2: #1b332c;
-  --forest-line: rgba(228, 245, 238, 0.11);
-
-  /* Vàng vô địch — SIGNATURE, dùng tiết chế: vạch, huy hiệu, viền thẻ.
-     Không bao giờ dùng làm nền badge trạng thái để khỏi đụng amber. */
-  --gold: #c9922e;
-  --gold-strong: #a5741d;
-  --gold-soft: #f4e9cf;
-  --gold-line: rgba(201, 146, 46, 0.55);
-
-  /* Teal-rêu — màu tương tác (nút chính, focus, link). */
-  --blue: #147d72;
-  --blue-strong: #0d625a;
-  --blue-soft: #dcefe9;
-
-  /* Ngữ nghĩa tiền: xanh = đã thu, hổ phách = nợ, đỏ = âm */
-  --green: #2e7d50;
-  --green-soft: #e3f1e7;
-  --amber: #a9711a;
-  --amber-soft: #f7ead0;
-  --red: #b0433d;
-  --red-soft: #f7e5e1;
-
-  --grad-blue: #147d72;
-  --grad-surface: #fbfbf4;
-
-  /* Bóng nhuốm rêu cho chiều sâu ấm */
-  --shadow-xs: 0 1px 2px rgba(19, 45, 40, 0.05);
-  --shadow-sm: 0 4px 14px rgba(19, 45, 40, 0.07);
-  --shadow-md: 0 16px 38px rgba(19, 45, 40, 0.1);
-  --shadow-lg: 0 30px 74px rgba(16, 40, 34, 0.16);
-  --shadow: var(--shadow-lg);
-  --ring: 0 0 0 3px rgba(20, 125, 114, 0.22);
-  --radius: 14px;
-  --radius-sm: 10px;
-
-  /* Font hiển thị chỉ cho SỐ lớn — cảm giác bảng tỉ số */
-  --font-display: "Space Grotesk", var(--font-be-vietnam), "Segoe UI", sans-serif;
-}
-
 html {
   scroll-behavior: smooth;
-}
-
-body {
-  background:
-    radial-gradient(circle at 86% -4%, rgba(201, 146, 46, 0.1), transparent 26rem),
-    radial-gradient(circle at 4% 2%, rgba(20, 125, 114, 0.06), transparent 24rem),
-    var(--bg);
-  font-family: var(--font-be-vietnam), "Segoe UI", sans-serif;
-  line-height: 1.5;
 }
 
 /* Font hiển thị (Space Grotesk) chỉ cho SỐ LỚN — bảng tỉ số đấu trường.
@@ -3900,23 +3832,6 @@ body {
   border: 1px solid #e4e8e1;
   border-radius: 13px;
   background: #ffffff;
-}
-
-.data-table th {
-  background: #f2f4ef;
-  color: #566159;
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.data-table td {
-  border-color: #edf0eb;
-  font-variant-numeric: tabular-nums;
-}
-
-.data-table tbody tr:hover {
-  background: #f4f8f3;
 }
 
 .filter-bar,
@@ -4365,37 +4280,6 @@ body {
   }
 }
 
-/* Arena Ledger visual system — final surface pass */
-:root {
-  --bg: #f3f6f1;
-  --surface: #ffffff;
-  --surface-2: #e8f0eb;
-  --text: #172b27;
-  --muted: #6b7b75;
-  --border: #dce6df;
-  --border-strong: #b9cbc1;
-  --blue: #0f766e;
-  --blue-strong: #0b5e58;
-  --blue-soft: #ddf2ea;
-  --green: #138a65;
-  --green-soft: #e2f5ed;
-  --amber: #b7791f;
-  --amber-soft: #f5ebcf;
-  --red: #b94a48;
-  --red-soft: #fae9e5;
-  --forest: #10201b;
-  --gold: #c89b3c;
-  --gold-soft: #f5ebcf;
-  --shadow-xs: 0 1px 2px rgba(16, 32, 27, 0.04);
-  --shadow-sm: 0 8px 20px rgba(16, 32, 27, 0.06);
-  --shadow-md: 0 18px 40px rgba(16, 32, 27, 0.09);
-  --shadow-lg: 0 30px 70px rgba(16, 32, 27, 0.14);
-  --shadow: var(--shadow-md);
-  --ring: 0 0 0 3px rgba(15, 118, 110, 0.22);
-  --radius: 14px;
-  --radius-sm: 10px;
-}
-
 body {
   background:
     radial-gradient(circle at 92% -10%, rgba(200, 155, 60, 0.09), transparent 24rem),
@@ -4717,17 +4601,21 @@ body {
   background: #ffffff;
 }
 
+/* Giá trị thắng cascade của các prop .data-table từng bị ghi đè —
+   đặt tại vị trí cụm cuối để giữ nguyên thứ tự so với @media ở giữa file. */
 .data-table th {
-  border-bottom-color: var(--border);
+  border-bottom: 1px solid var(--border);
   background: #f1f5f1;
   color: #6d7e76;
   font-size: 10px;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .data-table td {
-  border-bottom-color: #edf2ee;
+  border-bottom: 1px solid #edf2ee;
   color: #2b4038;
+  font-variant-numeric: tabular-nums;
 }
 
 .data-table tbody tr:hover {
@@ -5861,4 +5749,76 @@ body {
 .cf-legend i.net {
   height: 3px;
   border-radius: 999px;
+}
+
+
+/* ===== Audit Phase 2 additions (2026-10-18) ===== */
+/* Toast phân loại: success / error (mặc định .alert-strip là info/amber) */
+.app-notice.notice-success {
+  border-color: #bbf7d0;
+  background: var(--green-soft);
+  color: #166534;
+}
+.app-notice.notice-success button {
+  color: #166534;
+}
+.app-notice.notice-error {
+  border-color: #fecaca;
+  background: var(--red-soft);
+  color: #b91c1c;
+}
+.app-notice.notice-error button {
+  color: #b91c1c;
+}
+
+/* Nội dung dialog xác nhận dùng chung */
+.confirm-message {
+  margin: 4px 0 12px;
+  line-height: 1.65;
+  white-space: pre-line;
+}
+
+/* Skeleton loading cho bảng khi đang tải dữ liệu */
+.skeleton-row td {
+  padding: 16px 12px;
+}
+.skeleton-line {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--blue-soft) 25%, #e2e8f0 50%, var(--blue-soft) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-pulse 1.2s ease-in-out infinite;
+  margin-bottom: 8px;
+}
+.skeleton-line.short {
+  width: 55%;
+  margin-bottom: 10px;
+}
+.skeleton-text {
+  font-size: 13px;
+  color: #64748b;
+}
+@keyframes skeleton-pulse {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/* Sticky cột đầu khi bảng scroll ngang trên mobile */
+@media (max-width: 768px) {
+  .data-table th:first-child,
+  .data-table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--bg, #ffffff);
+    box-shadow: 1px 0 0 rgba(15, 23, 42, 0.08);
+  }
+  .data-table thead th:first-child {
+    z-index: 3;
+  }
 }
