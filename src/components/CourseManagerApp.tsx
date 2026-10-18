@@ -293,7 +293,22 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
   const [trialFilter, setTrialFilter] = useState<"all" | TrialResult>("all");
   const [editingPaidId, setEditingPaidId] = useState<string | null>(null);
   const [adminNotice, setAdminNotice] = useState("");
+  const [noticeKind, setNoticeKind] = useState<"info" | "success" | "error">("info");
   const [adminStatus, setAdminStatus] = useState<AdminSdkState>({ state: "checking" });
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const [loadingMembersId, setLoadingMembersId] = useState<string | null>(null);
+
+  // Toast phân loại + tự đóng: info/success tự đóng sau 6s, error giữ lại để user đọc kỹ.
+  function notify(message: string, kind: "info" | "success" | "error" = "info") {
+    setNoticeKind(kind);
+    setAdminNotice(message);
+  }
+
+  useEffect(() => {
+    if (!adminNotice || noticeKind === "error") return;
+    const timer = setTimeout(() => setAdminNotice(""), 6000);
+    return () => clearTimeout(timer);
+  }, [adminNotice, noticeKind]);
   // Kho học thử dùng chung (Google Sheet) — đồng bộ giữa CTV và admin.
   const [trialRecords, setTrialRecords] = useState<TrialRecord[]>([]);
   // Thành viên nội bộ (domain) trong nhóm học thử — dùng cho dropdown chọn CTV.
@@ -655,10 +670,15 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       setActiveView("students");
       return;
     }
+    const gmail = form.gmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmail)) {
+      notify("Gmail học viên không hợp lệ. Vui lòng nhập đúng định dạng email.", "error");
+      return;
+    }
     const resolved = resolveCtv(state, { email: form.ctvEmail, name: form.ctvName });
     const ctv = resolved.ctv;
-    const tuition = Number(form.tuition) || group.priceHint || 0;
-    const withStudent = findOrCreateStudent(resolved.state, form.gmail, form.studentName);
+    const tuition = Math.max(0, Number(form.tuition) || group.priceHint || 0);
+    const withStudent = findOrCreateStudent(resolved.state, gmail, form.studentName);
     const share = ownerShare(tuition, ctv.commissionRate);
     const enrollment: Enrollment = {
       id: makeId("enr"),
@@ -675,12 +695,12 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       note: form.note,
     };
 
-    const job = createJob("add_member", group.id, form.gmail);
+    const job = createJob("add_member", group.id, gmail);
     // Cập nhật theo dạng functional: nếu có setState khác (job chạy xong, hợp
     // nhất sổ cái...) chen vào giữa render và lúc submit thì vẫn không bị mất.
     setState((current) => {
       const resolvedNow = resolveCtv(current, { email: form.ctvEmail, name: form.ctvName });
-      const withStudentNow = findOrCreateStudent(resolvedNow.state, form.gmail, form.studentName);
+      const withStudentNow = findOrCreateStudent(resolvedNow.state, gmail, form.studentName);
       return {
         ...withStudentNow.state,
         enrollments: [
@@ -691,7 +711,7 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       };
     });
     if (group?.groupEmail) {
-      settleMemberJob(job.id, apiAddMember(group.groupEmail, form.gmail, "member"));
+      settleMemberJob(job.id, apiAddMember(group.groupEmail, gmail, "member"));
     }
     setModal(null);
     setActiveView("students");
@@ -707,9 +727,14 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       setActiveView("students");
       return;
     }
+    const gmail = form.gmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(gmail)) {
+      notify("Gmail học viên không hợp lệ. Vui lòng nhập đúng định dạng email.", "error");
+      return;
+    }
     const resolved = resolveCtv(state, { email: form.ctvEmail, name: form.ctvName });
     const ctv = resolved.ctv;
-    const withStudent = findOrCreateStudent(resolved.state, form.gmail, form.studentName);
+    const withStudent = findOrCreateStudent(resolved.state, gmail, form.studentName);
     const enrollment: Enrollment = {
       id: makeId("trial"),
       type: "trial",
@@ -727,10 +752,10 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       note: form.note,
     };
 
-    const job = createJob("add_member", trialGroup.id, form.gmail);
+    const job = createJob("add_member", trialGroup.id, gmail);
     setState((current) => {
       const resolvedNow = resolveCtv(current, { email: form.ctvEmail, name: form.ctvName });
-      const withStudentNow = findOrCreateStudent(resolvedNow.state, form.gmail, form.studentName);
+      const withStudentNow = findOrCreateStudent(resolvedNow.state, gmail, form.studentName);
       return {
         ...withStudentNow.state,
         enrollments: [
@@ -746,7 +771,7 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
         job.id,
         apiAddTrial(
           trialGroup.groupEmail,
-          form.gmail,
+          gmail,
           form.studentName,
           form.courseType,
           ctv.email,
@@ -942,6 +967,10 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
     if (!trial) return;
 
     const ctv = model.ctvMap.get(trial.ctvId) ?? state.ctvs[0];
+    if (!ctv) {
+      notify("Không tìm thấy CTV của học thử này nên không thể chuyển sang trả phí.", "error");
+      return;
+    }
     const paidGroup = state.groups.find((item) => item.kind !== "trial") ?? state.groups[0];
     if (!paidGroup) {
       setAdminNotice("Chưa có nhóm trả phí để chuyển học thử.");
@@ -1012,82 +1041,90 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       return;
     }
 
-    const confirmed = window.confirm(
-      `Hủy đăng ký ${gmail} khỏi ${group.name}? Học viên sẽ được xóa khỏi Google Group và toàn bộ doanh thu đã thu của đăng ký này cũng bị gỡ khỏi dòng tiền.`,
-    );
-    if (!confirmed) return;
+    const doCancel = async () => {
+      const job = createJob("remove_member", group.id, gmail);
+      setState((current) => ({ ...current, jobs: [{ ...job, status: "running" }, ...current.jobs] }));
 
-    const job = createJob("remove_member", group.id, gmail);
-    setState((current) => ({ ...current, jobs: [{ ...job, status: "running" }, ...current.jobs] }));
-
-    try {
-      const removal = await apiRemoveMember(group.groupEmail, gmail);
-      let trialStatusSynced = true;
-      if (enrollment.type === "trial") {
-        try {
-          await apiUpdateTrialStatus(group.groupEmail, gmail, "khong_dang_ky");
-          await loadTrialRecords();
-        } catch {
-          trialStatusSynced = false;
+      try {
+        const removal = await apiRemoveMember(group.groupEmail, gmail);
+        let trialStatusSynced = true;
+        if (enrollment.type === "trial") {
+          try {
+            await apiUpdateTrialStatus(group.groupEmail, gmail, "khong_dang_ky");
+            await loadTrialRecords();
+          } catch {
+            trialStatusSynced = false;
+          }
         }
-      }
 
-      // Hủy đăng ký = xóa hẳn bản ghi (kể cả đăng ký trả phí) để doanh thu đã thu
-      // cũng được gỡ khỏi dòng tiền / công nợ CTV theo yêu cầu.
-      setState((current) => {
-        const shouldDecrementCount = !removal.missing;
-        const remainingEnrollments = current.enrollments.filter(
-          (item) => item.id !== enrollmentId,
-        );
-        const hasOtherEnrollments = remainingEnrollments.some(
-          (item) => item.studentId === enrollment.studentId,
-        );
+        // Hủy đăng ký = xóa hẳn bản ghi (kể cả đăng ký trả phí) để doanh thu đã thu
+        // cũng được gỡ khỏi dòng tiền / công nợ CTV theo yêu cầu.
+        setState((current) => {
+          const shouldDecrementCount = !removal.missing;
+          const remainingEnrollments = current.enrollments.filter(
+            (item) => item.id !== enrollmentId,
+          );
+          const hasOtherEnrollments = remainingEnrollments.some(
+            (item) => item.studentId === enrollment.studentId,
+          );
 
-        return {
+          return {
+            ...current,
+            // Chỉ còn giữ học viên nếu họ vẫn còn đăng ký khác; nếu không thì xóa luôn.
+            students: hasOtherEnrollments
+              ? current.students
+              : current.students.filter((item) => item.id !== enrollment.studentId),
+            enrollments: remainingEnrollments,
+            groupMembers: current.groupMembers.filter(
+              (member) => !(member.groupId === enrollment.groupId && member.email === gmail),
+            ),
+            groups: current.groups.map((item) =>
+              item.id === enrollment.groupId && typeof item.directMembersCount === "number"
+                ? {
+                    ...item,
+                    directMembersCount: shouldDecrementCount
+                      ? Math.max(0, item.directMembersCount - 1)
+                      : item.directMembersCount,
+                  }
+                : item,
+            ),
+            jobs: current.jobs.map((item) =>
+              item.id === job.id
+                ? { ...item, status: "done", finishedAt: new Date().toISOString(), error: undefined }
+                : item,
+            ),
+          };
+        });
+
+        notify(
+          trialStatusSynced
+            ? `Đã xóa ${gmail} khỏi ${group.name} và gỡ doanh thu liên quan khỏi dòng tiền.`
+            : `Đã xóa ${gmail} khỏi Google Group và gỡ doanh thu liên quan. Chưa cập nhật được trạng thái học thử đồng bộ.`,
+          trialStatusSynced ? "success" : "error",
+        );
+      } catch (error) {
+        const message = getErrorMessage(error);
+        setState((current) => ({
           ...current,
-          // Chỉ còn giữ học viên nếu họ vẫn còn đăng ký khác; nếu không thì xóa luôn.
-          students: hasOtherEnrollments
-            ? current.students
-            : current.students.filter((item) => item.id !== enrollment.studentId),
-          enrollments: remainingEnrollments,
-          groupMembers: current.groupMembers.filter(
-            (member) => !(member.groupId === enrollment.groupId && member.email === gmail),
-          ),
-          groups: current.groups.map((item) =>
-            item.id === enrollment.groupId && typeof item.directMembersCount === "number"
-              ? {
-                  ...item,
-                  directMembersCount: shouldDecrementCount
-                    ? Math.max(0, item.directMembersCount - 1)
-                    : item.directMembersCount,
-                }
-              : item,
-          ),
           jobs: current.jobs.map((item) =>
             item.id === job.id
-              ? { ...item, status: "done", finishedAt: new Date().toISOString(), error: undefined }
+              ? { ...item, status: "failed", error: message, finishedAt: new Date().toISOString() }
               : item,
           ),
-        };
-      });
+        }));
+        notify(`Không hủy được đăng ký của ${gmail}: ${message}`, "error");
+      }
+    };
 
-      setAdminNotice(
-        trialStatusSynced
-          ? `Đã xóa ${gmail} khỏi ${group.name} và gỡ doanh thu liên quan khỏi dòng tiền.`
-          : `Đã xóa ${gmail} khỏi Google Group và gỡ doanh thu liên quan. Chưa cập nhật được trạng thái học thử đồng bộ.`,
-      );
-    } catch (error) {
-      const message = getErrorMessage(error);
-      setState((current) => ({
-        ...current,
-        jobs: current.jobs.map((item) =>
-          item.id === job.id
-            ? { ...item, status: "failed", error: message, finishedAt: new Date().toISOString() }
-            : item,
-        ),
-      }));
-      setAdminNotice(`Không hủy được đăng ký của ${gmail}: ${message}`);
-    }
+    setConfirmRequest({
+      title: "Hủy đăng ký",
+      message: `Hủy đăng ký ${gmail} khỏi ${group.name}? Học viên sẽ được xóa khỏi Google Group và toàn bộ doanh thu đã thu của đăng ký này cũng bị gỡ khỏi dòng tiền.`,
+      confirmLabel: "Hủy đăng ký",
+      danger: true,
+      onConfirm: () => {
+        void doCancel();
+      },
+    });
   }
 
   async function lockStudentAccess(studentId: string): Promise<ApiLockStudentResult | undefined> {
@@ -1104,45 +1141,55 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
     const knownGroupText = knownGroups.length
       ? `\n\nNhóm đang ghi nhận:\n${knownGroups.map((group) => `• ${group.name}`).join("\n")}`
       : "";
-    const confirmed = window.confirm(
-      `Khóa truy cập của ${student.gmail}? Tài khoản sẽ bị gỡ khỏi tất cả Google Group mà học viên đang là thành viên.${knownGroupText}`,
-    );
-    if (!confirmed) return undefined;
+    return new Promise<ApiLockStudentResult | undefined>((resolve) => {
+      const doLock = async (): Promise<ApiLockStudentResult | undefined> => {
+        setAdminNotice(`Đang khóa truy cập của ${student.gmail}…`);
+        try {
+          const result = await apiLockStudentAccess(student.gmail);
+          const removedEmails = new Set(result.removedGroups.map((group) => group.email));
+          setState((current) => ({
+            ...current,
+            groupMembers: current.groupMembers.filter((member) => {
+              if (member.email.trim().toLowerCase() !== student.gmail.trim().toLowerCase()) return true;
+              const group = current.groups.find((item) => item.id === member.groupId);
+              return !group || !removedEmails.has(group.groupEmail.trim().toLowerCase());
+            }),
+            groups: current.groups.map((group) =>
+              removedEmails.has(group.groupEmail.trim().toLowerCase()) &&
+              typeof group.directMembersCount === "number"
+                ? { ...group, directMembersCount: Math.max(0, group.directMembersCount - 1) }
+                : group,
+            ),
+          }));
 
-    setAdminNotice(`Đang khóa truy cập của ${student.gmail}…`);
-    try {
-      const result = await apiLockStudentAccess(student.gmail);
-      const removedEmails = new Set(result.removedGroups.map((group) => group.email));
-      setState((current) => ({
-        ...current,
-        groupMembers: current.groupMembers.filter((member) => {
-          if (member.email.trim().toLowerCase() !== student.gmail.trim().toLowerCase()) return true;
-          const group = current.groups.find((item) => item.id === member.groupId);
-          return !group || !removedEmails.has(group.groupEmail.trim().toLowerCase());
-        }),
-        groups: current.groups.map((group) =>
-          removedEmails.has(group.groupEmail.trim().toLowerCase()) &&
-          typeof group.directMembersCount === "number"
-            ? { ...group, directMembersCount: Math.max(0, group.directMembersCount - 1) }
-            : group,
-        ),
-      }));
-
-      const removedNames = result.removedGroups.map((group) => group.name).join(", ");
-      const failureSuffix = result.failedGroups.length
-        ? ` Không thu hồi được ${result.failedGroups.length} nhóm.`
-        : "";
-      setAdminNotice(
-        result.removedGroups.length
-          ? `Đã khóa ${student.gmail}: gỡ khỏi ${result.removedGroups.length} nhóm${removedNames ? ` (${removedNames})` : ""}.${failureSuffix}`
-          : `Không có membership trực tiếp nào của ${student.gmail} trong Google Group.${failureSuffix}`,
-      );
-      return result;
-    } catch (error) {
-      const message = getErrorMessage(error);
-      setAdminNotice(`Không khóa được ${student.gmail}: ${message}`);
-      throw error;
-    }
+          const removedNames = result.removedGroups.map((group) => group.name).join(", ");
+          const failureSuffix = result.failedGroups.length
+            ? ` Không thu hồi được ${result.failedGroups.length} nhóm.`
+            : "";
+          notify(
+            result.removedGroups.length
+              ? `Đã khóa ${student.gmail}: gỡ khỏi ${result.removedGroups.length} nhóm${removedNames ? ` (${removedNames})` : ""}.${failureSuffix}`
+              : `Không có membership trực tiếp nào của ${student.gmail} trong Google Group.${failureSuffix}`,
+            result.removedGroups.length ? "success" : "info",
+          );
+          return result;
+        } catch (error) {
+          const message = getErrorMessage(error);
+          notify(`Không khóa được ${student.gmail}: ${message}`, "error");
+          throw error;
+        }
+      };
+      setConfirmRequest({
+        title: "Khóa truy cập",
+        message: `Khóa truy cập của ${student.gmail}? Tài khoản sẽ bị gỡ khỏi tất cả Google Group mà học viên đang là thành viên.${knownGroupText}`,
+        confirmLabel: "Khóa truy cập",
+        danger: true,
+        onConfirm: () => {
+          void doLock().then(resolve, () => resolve(undefined));
+        },
+        onCancel: () => resolve(undefined),
+      });
+    });
   }
 
   function retryJob(jobId: string) {
@@ -1227,11 +1274,17 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
   function removeExpense(id: string) {
     const expense = state.expenses.find((item) => item.id === id);
     if (!expense) return;
-    if (!window.confirm(`Xóa khoản chi ${currency(expense.amount)} ngày ${shortDate(expense.date)}?`)) return;
-    setState((current) => ({
-      ...current,
-      expenses: current.expenses.filter((item) => item.id !== id),
-    }));
+    setConfirmRequest({
+      title: "Xóa khoản chi",
+      message: `Xóa khoản chi ${currency(expense.amount)} ngày ${shortDate(expense.date)}?`,
+      confirmLabel: "Xóa",
+      danger: true,
+      onConfirm: () =>
+        setState((current) => ({
+          ...current,
+          expenses: current.expenses.filter((item) => item.id !== id),
+        })),
+    });
   }
 
   function addCtv(form: CtvFormState) {
@@ -1324,17 +1377,18 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
           ? { ...current, details: { ...current.details, checkedAt: new Date().toISOString() } }
           : current,
       );
-      setAdminNotice(`Đã tải ${groups.length} nhóm từ Google.`);
+      notify(`Đã tải ${groups.length} nhóm từ Google.`, "success");
     } catch (error) {
       const message = getErrorMessage(error);
       setAdminStatus({ state: "error", message, checkedAt: new Date().toISOString() });
-      setAdminNotice(`Đồng bộ thất bại: ${message}`);
+      notify(`Đồng bộ thất bại: ${message}`, "error");
     }
   }
 
   // Nạp thành viên thật của 1 nhóm (gọi khi mở "Quản lý thành viên").
   async function loadGroupMembers(group: CourseGroup) {
     void loadTrialRecords(); // làm tươi khóa học thử để bảng thành viên hiển thị đúng
+    setLoadingMembersId(group.id);
     try {
       const apiMembers = await fetchMembers(group.groupEmail);
       setState((current) => ({
@@ -1355,7 +1409,9 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       }));
     } catch (error) {
       const message = getErrorMessage(error);
-      setAdminNotice(`Không tải được thành viên: ${message}`);
+      notify(`Không tải được thành viên: ${message}`, "error");
+    } finally {
+      setLoadingMembersId(null);
     }
   }
 
@@ -1691,8 +1747,16 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
         adminNotice &&
         adminNotice !==
           (adminStatus.state === "error" ? `Admin SDK chưa sẵn sàng: ${adminStatus.message}` : "") ? (
-          <div className="alert-strip app-notice" role="status" aria-live="polite">
-            <AlertTriangle size={18} aria-hidden="true" />
+          <div
+            className={`alert-strip app-notice notice-${noticeKind}`}
+            role="status"
+            aria-live="polite"
+          >
+            {noticeKind === "success" ? (
+              <CheckCircle2 size={18} aria-hidden="true" />
+            ) : (
+              <AlertTriangle size={18} aria-hidden="true" />
+            )}
             <span>{adminNotice}</span>
             <button type="button" onClick={() => setAdminNotice("")}>
               Đóng
@@ -1727,6 +1791,8 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
               onLockStudent={lockStudentAccess}
               onAddGroup={addGroup}
               onDeleteGroup={deleteGroup}
+              requestConfirm={setConfirmRequest}
+              loadingMembersId={loadingMembersId}
               onSyncFromGoogle={syncFromGoogle}
               onOpenGroup={loadGroupMembers}
               onAddMember={addGroupMember}
@@ -1830,6 +1896,10 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
         />
       ) : null}
 
+      {confirmRequest ? (
+        <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+      ) : null}
+
       {editingPaid ? (
         <EditTransactionModal
           enrollment={editingPaid}
@@ -1873,6 +1943,8 @@ function StudentWorkspace({
   onLockStudent,
   onAddGroup,
   onDeleteGroup,
+  requestConfirm,
+  loadingMembersId,
   onSyncFromGoogle,
   onOpenGroup,
   onAddMember,
@@ -1907,6 +1979,8 @@ function StudentWorkspace({
   onLockStudent: (studentId: string) => Promise<ApiLockStudentResult | undefined>;
   onAddGroup: (form: GroupFormState) => void;
   onDeleteGroup: (groupId: string) => void;
+  requestConfirm: (request: ConfirmRequest) => void;
+  loadingMembersId: string | null;
   onSyncFromGoogle: () => void;
   onOpenGroup: (group: CourseGroup) => void;
   onAddMember: (
@@ -1932,6 +2006,8 @@ function StudentWorkspace({
         trialRecords={trialRecords}
         onAddGroup={onAddGroup}
         onDeleteGroup={onDeleteGroup}
+        requestConfirm={requestConfirm}
+        loadingMembersId={loadingMembersId}
         onSyncFromGoogle={onSyncFromGoogle}
         onOpenGroup={onOpenGroup}
         onAddMember={onAddMember}
@@ -2003,6 +2079,8 @@ function StudentWorkspace({
           trialRecords={trialRecords}
           onAddGroup={onAddGroup}
           onDeleteGroup={onDeleteGroup}
+        requestConfirm={requestConfirm}
+        loadingMembersId={loadingMembersId}
           onSyncFromGoogle={onSyncFromGoogle}
           onOpenGroup={onOpenGroup}
           onAddMember={onAddMember}
@@ -2086,15 +2164,15 @@ function TransactionsView({
         <DataTable>
           <thead>
             <tr>
-              <th>Ngày</th>
-              <th>Gmail học viên</th>
-              <th>CTV</th>
-              <th>Môn/Combo</th>
-              <th className="numeric">Học phí</th>
-              <th className="numeric">Anh nhận</th>
-              <th>Tiền</th>
-              <th>Google Group</th>
-              <th></th>
+              <th scope="col">Ngày</th>
+              <th scope="col">Gmail học viên</th>
+              <th scope="col">CTV</th>
+              <th scope="col">Môn/Combo</th>
+              <th scope="col" className="numeric">Học phí</th>
+              <th scope="col" className="numeric">Anh nhận</th>
+              <th scope="col">Tiền</th>
+              <th scope="col">Google Group</th>
+              <th scope="col"></th>
             </tr>
           </thead>
           <tbody>
@@ -2126,7 +2204,9 @@ function TransactionsView({
 function downloadCsv(filename: string, rows: Array<Array<string | number>>) {
   const escapeCell = (value: string | number) => {
     const text = String(value ?? "");
-    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    // Chống CSV formula injection: Excel/Sheets có thể thực thi công thức ở ô bắt đầu bằng = + - @.
+    const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+    return /["\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const body = rows.map((row) => row.map(escapeCell).join(",")).join("\r\n");
   const blob = new Blob([`﻿${body}`], { type: "text/csv;charset=utf-8;" });
@@ -2305,11 +2385,11 @@ function CashflowView({
         <DataTable className="cashflow-period-table">
           <thead>
             <tr>
-              <th>Kỳ</th>
-              <th className="numeric">Thu</th>
-              <th className="numeric">Chi</th>
-              <th className="numeric">Ròng</th>
-              <th className="numeric">Lũy kế</th>
+              <th scope="col">Kỳ</th>
+              <th scope="col" className="numeric">Thu</th>
+              <th scope="col" className="numeric">Chi</th>
+              <th scope="col" className="numeric">Ròng</th>
+              <th scope="col" className="numeric">Lũy kế</th>
             </tr>
           </thead>
           <tbody>
@@ -2348,11 +2428,11 @@ function CashflowView({
         <DataTable className="expense-table">
           <thead>
             <tr>
-              <th>Ngày</th>
-              <th>Danh mục</th>
-              <th className="numeric">Số tiền</th>
-              <th>Ghi chú</th>
-              <th></th>
+              <th scope="col">Ngày</th>
+              <th scope="col">Danh mục</th>
+              <th scope="col" className="numeric">Số tiền</th>
+              <th scope="col">Ghi chú</th>
+              <th scope="col"></th>
             </tr>
           </thead>
           <tbody>
@@ -2590,11 +2670,11 @@ function TrialsView({
         <DataTable>
           <thead>
             <tr>
-              <th>Học viên</th>
-              <th>Khóa học thử</th>
-              <th>CTV (email)</th>
-              <th>Nhóm</th>
-              <th>Trạng thái</th>
+              <th scope="col">Học viên</th>
+              <th scope="col">Khóa học thử</th>
+              <th scope="col">CTV (email)</th>
+              <th scope="col">Nhóm</th>
+              <th scope="col">Trạng thái</th>
             </tr>
           </thead>
           <tbody>
@@ -2662,13 +2742,13 @@ function TrialsView({
         <DataTable>
           <thead>
             <tr>
-              <th>Ngày thử</th>
-              <th>Gmail học viên</th>
-              <th>CTV</th>
-              <th>Môn/Combo</th>
-              <th>Hết hạn</th>
-              <th>Kết quả</th>
-              <th></th>
+              <th scope="col">Ngày thử</th>
+              <th scope="col">Gmail học viên</th>
+              <th scope="col">CTV</th>
+              <th scope="col">Môn/Combo</th>
+              <th scope="col">Hết hạn</th>
+              <th scope="col">Kết quả</th>
+              <th scope="col"></th>
             </tr>
           </thead>
           <tbody>
@@ -2786,10 +2866,10 @@ function CtvView({
         <DataTable>
           <thead>
             <tr>
-              <th>Email (domain)</th>
-              <th>Tên</th>
-              <th className="numeric">Số học viên thử</th>
-              <th>Khóa đã thêm</th>
+              <th scope="col">Email (domain)</th>
+              <th scope="col">Tên</th>
+              <th scope="col" className="numeric">Số học viên thử</th>
+              <th scope="col">Khóa đã thêm</th>
             </tr>
           </thead>
           <tbody>
@@ -2855,12 +2935,12 @@ function CtvView({
         <DataTable>
           <thead>
             <tr>
-              <th>CTV</th>
-              <th>Gmail</th>
-              <th>Môn</th>
-              <th className="numeric">Snapshot</th>
-              <th className="numeric">Anh nhận</th>
-              <th>Tiền</th>
+              <th scope="col">CTV</th>
+              <th scope="col">Gmail</th>
+              <th scope="col">Môn</th>
+              <th scope="col" className="numeric">Snapshot</th>
+              <th scope="col" className="numeric">Anh nhận</th>
+              <th scope="col">Tiền</th>
             </tr>
           </thead>
           <tbody>
@@ -3050,12 +3130,12 @@ function RevenueRanking({ state }: { state: AppState }) {
             <table className="data-table ranking-table">
               <thead>
                 <tr>
-                  <th>#</th>
-                  <th>CTV</th>
-                  <th className="numeric">Doanh số</th>
-                  <th className="numeric">Hoa hồng</th>
-                  <th className="numeric">Đơn</th>
-                  <th>Tiến độ</th>
+                  <th scope="col">#</th>
+                  <th scope="col">CTV</th>
+                  <th scope="col" className="numeric">Doanh số</th>
+                  <th scope="col" className="numeric">Hoa hồng</th>
+                  <th scope="col" className="numeric">Đơn</th>
+                  <th scope="col">Tiến độ</th>
                 </tr>
               </thead>
               <tbody>
@@ -3210,6 +3290,8 @@ function GroupsView({
   trialRecords,
   onAddGroup,
   onDeleteGroup,
+  requestConfirm,
+  loadingMembersId,
   onSyncFromGoogle,
   onOpenGroup,
   onAddMember,
@@ -3224,6 +3306,8 @@ function GroupsView({
   trialRecords: TrialRecord[];
   onAddGroup: (form: GroupFormState) => void;
   onDeleteGroup: (groupId: string) => void;
+  requestConfirm: (request: ConfirmRequest) => void;
+  loadingMembersId: string | null;
   onSyncFromGoogle: () => void | Promise<void>;
   onOpenGroup: (group: CourseGroup) => void;
   onAddMember: (
@@ -3426,11 +3510,15 @@ function GroupsView({
                   <button
                     className="mini-button ghost"
                     type="button"
-                    onClick={() => {
-                      if (window.confirm(`Xóa nhóm "${group.name}"? Mọi thành viên đã lưu của nhóm cũng bị xóa.`)) {
-                        onDeleteGroup(group.id);
-                      }
-                    }}
+                    onClick={() =>
+                      requestConfirm({
+                        title: "Xóa nhóm",
+                        message: `Xóa nhóm "${group.name}"? Mọi thành viên đã lưu của nhóm cũng bị xóa.`,
+                        confirmLabel: "Xóa nhóm",
+                        danger: true,
+                        onConfirm: () => onDeleteGroup(group.id),
+                      })
+                    }
                   >
                     <X size={14} />
                     Xóa nhóm
@@ -3489,6 +3577,8 @@ function GroupsView({
           onAddMember={onAddMember}
           onRemoveMember={onRemoveMember}
           onUpdateRole={onUpdateRole}
+          requestConfirm={requestConfirm}
+          membersLoading={loadingMembersId === activeGroup?.id}
         />
       ) : null}
     </>
@@ -3504,6 +3594,8 @@ function GroupMembersModal({
   onAddMember,
   onRemoveMember,
   onUpdateRole,
+  requestConfirm,
+  membersLoading,
 }: {
   group: CourseGroup;
   members: AppState["groupMembers"];
@@ -3519,6 +3611,8 @@ function GroupMembersModal({
   ) => void | Promise<void>;
   onRemoveMember: (memberId: string) => void;
   onUpdateRole: (memberId: string, role: GroupRole) => void;
+  requestConfirm: (request: ConfirmRequest) => void;
+  membersLoading: boolean;
 }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -3604,15 +3698,23 @@ function GroupMembersModal({
           <table className="data-table member-table">
             <thead>
               <tr>
-                <th>Email</th>
-                <th>Tên</th>
-                {showTrial ? <th>Khóa học thử</th> : null}
-                <th>Role</th>
-                <th></th>
+                <th scope="col">Email</th>
+                <th scope="col">Tên</th>
+                {showTrial ? <th scope="col">Khóa học thử</th> : null}
+                <th scope="col">Role</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
-              {members.length ? (
+              {membersLoading ? (
+                <tr className="skeleton-row">
+                  <td colSpan={showTrial ? 5 : 4}>
+                    <span className="skeleton-line" aria-hidden="true" />
+                    <span className="skeleton-line short" aria-hidden="true" />
+                    <span className="skeleton-text">Đang tải thành viên…</span>
+                  </td>
+                </tr>
+              ) : members.length ? (
                 members.map((member) => (
                   <tr key={member.id}>
                     <td data-label="Email">
@@ -3653,11 +3755,15 @@ function GroupMembersModal({
                         <button
                           className="mini-button ghost"
                           type="button"
-                          onClick={() => {
-                            if (window.confirm(`Xóa ${member.email} khỏi nhóm?`)) {
-                              onRemoveMember(member.id);
-                            }
-                          }}
+                          onClick={() =>
+                            requestConfirm({
+                              title: "Xóa thành viên",
+                              message: `Xóa ${member.email} khỏi nhóm ${group.name}?`,
+                              confirmLabel: "Xóa",
+                              danger: true,
+                              onConfirm: () => onRemoveMember(member.id),
+                            })
+                          }
                         >
                           <X size={14} />
                           Xóa
@@ -3931,14 +4037,14 @@ function JobsView({
           <DataTable className="jobs-table">
             <thead>
               <tr>
-                <th>Người thực hiện</th>
-                <th>Công việc</th>
-                <th>Học viên</th>
-                <th>Nhóm</th>
-                <th>Kết quả</th>
-                <th>Thời gian</th>
-                <th>Chi tiết</th>
-                <th></th>
+                <th scope="col">Người thực hiện</th>
+                <th scope="col">Công việc</th>
+                <th scope="col">Học viên</th>
+                <th scope="col">Nhóm</th>
+                <th scope="col">Kết quả</th>
+                <th scope="col">Thời gian</th>
+                <th scope="col">Chi tiết</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
@@ -4559,7 +4665,7 @@ function EnrollmentModal({
             onChange={(value) => switchType(value as "paid" | "trial")}
           />
         </div>
-        <TextField label="Gmail học viên" value={form.gmail} required onChange={(gmail) => setForm({ ...form, gmail })} />
+        <TextField label="Gmail học viên" value={form.gmail} type="email" required onChange={(gmail) => setForm({ ...form, gmail })} />
         <TextField label="Tên học viên" value={form.studentName} onChange={(studentName) => setForm({ ...form, studentName })} />
         <div className="form-type-toggle">
           <Segmented
@@ -4674,6 +4780,45 @@ function ModalShell({
   );
 }
 
+type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+  onCancel?: () => void;
+};
+
+// Dialog xác nhận dùng chung, thay hộp thoại confirm mặc định của trình duyệt để đồng nhất UX (đặc biệt trên mobile).
+function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; onClose: () => void }) {
+  const handleClose = () => {
+    onClose();
+    request.onCancel?.();
+  };
+  return (
+    <ModalShell title={request.title} onClose={handleClose}>
+      <p className="confirm-message">{request.message}</p>
+      <div className="modal-actions">
+        <button className="button ghost" type="button" onClick={handleClose}>
+          <X size={17} />
+          <span>Hủy</span>
+        </button>
+        <button
+          className={request.danger ? "button danger" : "button primary"}
+          type="button"
+          autoFocus
+          onClick={() => {
+            onClose();
+            request.onConfirm();
+          }}
+        >
+          <span>{request.confirmLabel ?? "Xác nhận"}</span>
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
 function TextField({
   label,
   value,
@@ -4745,10 +4890,19 @@ function GroupSearchField({
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafId = useRef<number | null>(null);
 
   useEffect(() => {
     setSearchValue(selectedLabel);
   }, [selectedLabel]);
+
+  // Dọn timer khi unmount để không gọi setState sau khi component đã gỡ.
+  useEffect(() => {
+    return () => {
+      if (blurTimer.current) clearTimeout(blurTimer.current);
+      if (rafId.current !== null) cancelAnimationFrame(rafId.current);
+    };
+  }, []);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -4785,7 +4939,11 @@ function GroupSearchField({
   function clearSearch() {
     setSearchValue("");
     setOpen(true);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    if (rafId.current !== null) cancelAnimationFrame(rafId.current);
+    rafId.current = requestAnimationFrame(() => {
+      rafId.current = null;
+      inputRef.current?.focus();
+    });
   }
 
   return (
@@ -5355,4 +5513,5 @@ function MobileMoreSheet({
     </div>
   );
 }
+
 

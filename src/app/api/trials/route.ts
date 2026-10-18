@@ -100,7 +100,7 @@ export async function POST(request: Request) {
   const requestedCtvName = body.ctvName?.trim().slice(0, 120) ?? "";
   const attributedEmail =
     session.role === "admin" && (requestedCtvEmail || requestedCtvName)
-      ? requestedCtvEmail
+      ? requestedCtvEmail || session.email
       : session.email;
   const attributedName =
     session.role === "admin" && requestedCtvName
@@ -234,3 +234,4 @@ export async function PATCH(request: Request) {
     return handleError(error);
   }
 }
+
