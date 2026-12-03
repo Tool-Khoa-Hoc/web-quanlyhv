@@ -1140,6 +1140,14 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
             : "Không có học thử nào đang quá hạn 24 giờ.",
           s && s.failed > 0 ? "error" : "success",
         );
+      } else if (action === "sync_groups") {
+        const sync = res.sync;
+        notify(
+          sync && sync.checked > 0
+            ? `Đã đối chiếu ${sync.checked} học viên với Google Group: ${sync.markedKicked} đã rời nhóm, ${sync.keptActive} đang học thử.`
+            : "Tất cả bản ghi học thử đã khớp với Google Group.",
+          "success",
+        );
       }
     } catch (error) {
       const message = getErrorMessage(error);
@@ -3005,6 +3013,16 @@ function TrialsView({
           >
             <RefreshCw size={16} />
             <span>{busyKey === "sweep" ? "Đang quét…" : "Quét quá hạn"}</span>
+          </button>
+          <button
+            className="button ghost"
+            type="button"
+            disabled={busyKey === "sync"}
+            onClick={() => void runAction("sync", "sync_groups")}
+            title="Đối chiếu với danh sách thành viên thật trên Google Group để dọn bản ghi đã kick"
+          >
+            <RefreshCw size={16} />
+            <span>{busyKey === "sync" ? "Đang đồng bộ…" : "Đồng bộ nhóm thật"}</span>
           </button>
         </div>
         <Segmented

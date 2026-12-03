@@ -26,6 +26,7 @@ import { KvStoreError } from "@/lib/kv";
 import {
   executeTrialKick,
   isInternalDomainEmail,
+  reconcileTrialsWithGroups,
   sweepDueTrials,
 } from "@/lib/trial-kick";
 import {
@@ -46,7 +47,13 @@ import type { ApiMember, ApiGroupRole } from "@/lib/admin-types";
 export const dynamic = "force-dynamic";
 
 const VALID_STATUS = ["dang_thu", "da_dang_ky", "khong_dang_ky"];
-const VALID_ACTIONS = ["kick_now", "cancel_kick", "extend_24h", "sweep_due"] as const;
+const VALID_ACTIONS = [
+  "kick_now",
+  "cancel_kick",
+  "extend_24h",
+  "sweep_due",
+  "sync_groups",
+] as const;
 type TrialManageAction = (typeof VALID_ACTIONS)[number];
 
 function handleError(error: unknown) {
@@ -64,6 +71,9 @@ export async function GET() {
   if (session instanceof NextResponse) return session;
   if (!isTrialStoreConfigured()) return NextResponse.json({ records: [] });
   try {
+    await reconcileTrialsWithGroups({ onlyLegacy: true }).catch((err) => {
+      console.error("[trials:get-reconcile]", err);
+    });
     await sweepDueTrials().catch((err) => {
       console.error("[trials:get-sweep]", err);
     });
@@ -240,6 +250,15 @@ export async function PATCH(request: Request) {
       try {
         const sweep = await sweepDueTrials();
         return NextResponse.json({ ok: true, sweep });
+      } catch (error) {
+        return handleError(error);
+      }
+    }
+
+    if (action === "sync_groups") {
+      try {
+        const sync = await reconcileTrialsWithGroups({ onlyLegacy: false });
+        return NextResponse.json({ ok: true, sync });
       } catch (error) {
         return handleError(error);
       }

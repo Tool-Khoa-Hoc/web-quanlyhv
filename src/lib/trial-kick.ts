@@ -9,9 +9,11 @@ import {
   getDirectory,
 } from "./google-admin";
 import {
+  TRIAL_DURATION_MS,
   getTrialRecord,
   isTrialStoreConfigured,
   listDueTrialRecords,
+  listTrialRecords,
   markTrialKickOutcome,
 } from "./trial-store";
 
@@ -281,4 +283,121 @@ export async function sweepDueTrials(): Promise<{
   }
 
   return { checked: due.length, kicked, skipped, failed };
+}
+
+/**
+ * Đối chiếu bản ghi học thử trong Redis với thành viên thật trên Google Group.
+ * - `onlyLegacy: true`: chạy tự động 1 lần cho các bản ghi cũ chưa có `autoKickStatus`
+ *   (những người đã bị kick trước khi bật hẹn giờ 24h sẽ được chuyển sang `kicked`).
+ * - `onlyLegacy: false`: đồng bộ lại toàn bộ bản ghi đang `scheduled` hoặc cũ.
+ */
+export async function reconcileTrialsWithGroups(opts?: {
+  onlyLegacy?: boolean;
+}): Promise<{ checked: number; markedKicked: number; keptActive: number }> {
+  if (!isTrialStoreConfigured()) {
+    return { checked: 0, markedKicked: 0, keptActive: 0 };
+  }
+  const onlyLegacy = opts?.onlyLegacy ?? false;
+  const all = await listTrialRecords();
+  const candidates = all.filter((record) =>
+    onlyLegacy
+      ? !record.autoKickStatus
+      : !record.autoKickStatus || record.autoKickStatus === "scheduled",
+  );
+  if (!candidates.length) {
+    return { checked: 0, markedKicked: 0, keptActive: 0 };
+  }
+
+  const directory = getDirectory();
+  const uniqueGroups = Array.from(
+    new Set(candidates.map((r) => r.groupEmail.trim().toLowerCase()).filter(Boolean)),
+  );
+  const groupMembersMap = new Map<string, Set<string>>();
+
+  for (const groupEmail of uniqueGroups) {
+    const memberSet = new Set<string>();
+    let pageToken: string | undefined;
+    try {
+      do {
+        const res = await directory.members.list({
+          groupKey: groupEmail,
+          maxResults: 200,
+          pageToken,
+        });
+        for (const m of res.data.members ?? []) {
+          const email = (m.email ?? "").trim().toLowerCase();
+          if (email) memberSet.add(email);
+        }
+        pageToken = res.data.nextPageToken ?? undefined;
+      } while (pageToken);
+      groupMembersMap.set(groupEmail, memberSet);
+    } catch (error) {
+      if (getStatusCode(error) === 404) {
+        groupMembersMap.set(groupEmail, memberSet);
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  let markedKicked = 0;
+  let keptActive = 0;
+
+  for (const record of candidates) {
+    const groupEmail = record.groupEmail.trim().toLowerCase();
+    const studentEmail = record.studentEmail.trim().toLowerCase();
+
+    if (record.status === "da_dang_ky") {
+      await markTrialKickOutcome(groupEmail, studentEmail, {
+        autoKickStatus: "skipped_registered",
+      });
+      continue;
+    }
+
+    if (isInternalDomainEmail(studentEmail)) {
+      await markTrialKickOutcome(groupEmail, studentEmail, {
+        autoKickStatus: "skipped_internal",
+      });
+      continue;
+    }
+
+    const members = groupMembersMap.get(groupEmail);
+    const stillInGroup = members ? members.has(studentEmail) : true;
+
+    if (!stillInGroup) {
+      const addedMs = Date.parse(record.timestamp);
+      const fallbackKickAt = Number.isFinite(addedMs)
+        ? new Date(addedMs + TRIAL_DURATION_MS).toISOString()
+        : new Date().toISOString();
+      await markTrialKickOutcome(groupEmail, studentEmail, {
+        autoKickStatus: "kicked",
+        autoKickAt: record.expiresAt ?? fallbackKickAt,
+        status: record.status === "dang_thu" ? "khong_dang_ky" : record.status,
+      });
+      markedKicked += 1;
+    } else if (!record.autoKickStatus) {
+      // Bản ghi cũ vẫn còn trong nhóm: nếu đã quá 24h thì kick luôn, còn hạn thì đánh dấu scheduled.
+      const addedMs = Date.parse(record.timestamp);
+      const isOverdue = Number.isFinite(addedMs) && Date.now() - addedMs >= TRIAL_DURATION_MS;
+      if (isOverdue) {
+        await executeTrialKick({
+          groupEmail,
+          studentEmail,
+          force: true,
+          actorName: "Đồng bộ dữ liệu cũ (24h)",
+        }).catch(() => {});
+        markedKicked += 1;
+      } else {
+        await markTrialKickOutcome(groupEmail, studentEmail, {
+          autoKickStatus: "scheduled",
+          keepInDueQueue: true,
+        });
+        keptActive += 1;
+      }
+    } else {
+      keptActive += 1;
+    }
+  }
+
+  return { checked: candidates.length, markedKicked, keptActive };
 }

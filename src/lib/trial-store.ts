@@ -218,6 +218,8 @@ export async function markTrialKickOutcome(
     expectedToken?: string;
     autoKickStatus: TrialAutoKickStatus;
     autoKickError?: string;
+    autoKickAt?: string;
+    status?: string;
     removedSheetHocDtht?: boolean;
     keepInDueQueue?: boolean;
   },
@@ -233,8 +235,11 @@ export async function markTrialKickOutcome(
     return false;
   }
   record.autoKickStatus = patch.autoKickStatus;
-  record.autoKickAt = new Date().toISOString();
+  record.autoKickAt = patch.autoKickAt ?? new Date().toISOString();
   record.autoKickError = patch.autoKickError;
+  if (patch.status) {
+    record.status = patch.status;
+  }
   if (typeof patch.removedSheetHocDtht === "boolean") {
     record.removedSheetHocDtht = patch.removedSheetHocDtht;
   }

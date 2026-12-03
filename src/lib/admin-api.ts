@@ -182,7 +182,12 @@ export async function apiUpdateTrialStatus(
   await jsonOrThrow<{ ok: boolean }>(res);
 }
 
-export type TrialManageAction = "kick_now" | "cancel_kick" | "extend_24h" | "sweep_due";
+export type TrialManageAction =
+  | "kick_now"
+  | "cancel_kick"
+  | "extend_24h"
+  | "sweep_due"
+  | "sync_groups";
 
 export async function apiManageTrial(
   action: TrialManageAction,
@@ -192,6 +197,7 @@ export async function apiManageTrial(
   ok: boolean;
   record?: TrialRecord;
   sweep?: { checked: number; kicked: number; skipped: number; failed: number };
+  sync?: { checked: number; markedKicked: number; keptActive: number };
 }> {
   const res = await fetch("/api/trials", {
     method: "PATCH",
@@ -202,6 +208,7 @@ export async function apiManageTrial(
     ok: boolean;
     record?: TrialRecord;
     sweep?: { checked: number; kicked: number; skipped: number; failed: number };
+    sync?: { checked: number; markedKicked: number; keptActive: number };
   }>(res);
 }
 
