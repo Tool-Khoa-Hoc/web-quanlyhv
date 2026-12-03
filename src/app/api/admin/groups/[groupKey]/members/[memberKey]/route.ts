@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 
-import { describeApiError, getDirectory } from "@/lib/google-admin";
+import { describeApiError, getDirectory, isCtvTrialGroup } from "@/lib/google-admin";
 import { rejectCrossSiteMutation, requireAdmin } from "@/lib/api-guard";
+import { cancelTrialWorkflowRun } from "@/lib/trial-scheduler";
+import { cancelTrialAutoKick, isTrialStoreConfigured } from "@/lib/trial-store";
 import {
   checkRateLimit,
   isJsonBodyTooLarge,
@@ -79,10 +81,26 @@ export async function DELETE(
       groupKey,
       memberKey: memberEmail,
     });
+    if (isCtvTrialGroup(groupKey) && isTrialStoreConfigured()) {
+      const { cancelledWorkflowRunId } = await cancelTrialAutoKick(
+        groupKey,
+        memberEmail,
+        "cancelled",
+      ).catch(() => ({ cancelledWorkflowRunId: undefined }));
+      await cancelTrialWorkflowRun(cancelledWorkflowRunId);
+    }
     return NextResponse.json({ ok: true });
   } catch (error) {
     const code = (error as { code?: number }).code;
     if (code === 404) {
+      if (isCtvTrialGroup(groupKey) && isTrialStoreConfigured()) {
+        const { cancelledWorkflowRunId } = await cancelTrialAutoKick(
+          groupKey,
+          memberEmail,
+          "cancelled",
+        ).catch(() => ({ cancelledWorkflowRunId: undefined }));
+        await cancelTrialWorkflowRun(cancelledWorkflowRunId);
+      }
       return NextResponse.json({ ok: true, missing: true });
     }
     const { status, message } = describeApiError(error);

@@ -35,22 +35,28 @@ export function LoginScreen({
   authError?: string;
 }) {
   return (
-    <div className="login-screen">
-      <section className="login-card">
+    <main className="login-screen">
+      <section className="login-card" aria-labelledby="login-heading">
         <span className="login-kicker">Workspace nội bộ</span>
         <div className="login-logo">
           <span className="login-logo-tile">
             <ArenaMark size={68} />
           </span>
         </div>
-        <h1>Trung tâm điều hành khóa học</h1>
+        <h1 id="login-heading">Trung tâm điều hành khóa học</h1>
         <p className="login-sub">
           Theo dõi học viên, doanh thu và Google Group trong một nơi. Đăng nhập bằng tài khoản <strong>@{domain}</strong>.
         </p>
 
+        <ul className="login-pills" aria-label="Phạm vi hệ thống">
+          <li>Học viên &amp; Nhóm</li>
+          <li>Giao dịch &amp; CTV</li>
+          <li>Dòng tiền</li>
+        </ul>
+
         {authError ? (
-          <div className="login-alert">
-            <AlertTriangle size={16} />
+          <div className="login-alert" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
             <span>{authError}</span>
           </div>
         ) : null}
@@ -63,8 +69,8 @@ export function LoginScreen({
             <span className="google-btn-text">Đăng nhập bằng Google</span>
           </a>
         ) : (
-          <div className="login-alert">
-            <AlertTriangle size={16} />
+          <div className="login-alert" role="alert">
+            <AlertTriangle size={16} aria-hidden="true" />
             <span>
               Chưa cấu hình đăng nhập Google. Cần đặt GOOGLE_OAUTH_CLIENT_ID,
               GOOGLE_OAUTH_CLIENT_SECRET và APP_SESSION_SECRET trong .env.local.
@@ -76,6 +82,6 @@ export function LoginScreen({
           Quyền truy cập được giới hạn theo vai trò. Cộng tác viên chỉ thấy các nhóm đã được cấp.
         </p>
       </section>
-    </div>
+    </main>
   );
 }

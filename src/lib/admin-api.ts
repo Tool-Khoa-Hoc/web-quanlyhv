@@ -160,13 +160,13 @@ export async function apiAddTrial(
   trialCourse: string,
   ctvEmail?: string,
   ctvName?: string,
-): Promise<{ member: ApiMember; record: TrialRecord }> {
+): Promise<{ member: ApiMember; record: TrialRecord | null }> {
   const res = await fetch("/api/trials", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ groupKey: groupEmail, email, name, trialCourse, ctvEmail, ctvName }),
   });
-  return jsonOrThrow<{ member: ApiMember; record: TrialRecord }>(res);
+  return jsonOrThrow<{ member: ApiMember; record: TrialRecord | null }>(res);
 }
 
 export async function apiUpdateTrialStatus(
@@ -180,6 +180,29 @@ export async function apiUpdateTrialStatus(
     body: JSON.stringify({ groupKey: groupEmail, email, status }),
   });
   await jsonOrThrow<{ ok: boolean }>(res);
+}
+
+export type TrialManageAction = "kick_now" | "cancel_kick" | "extend_24h" | "sweep_due";
+
+export async function apiManageTrial(
+  action: TrialManageAction,
+  groupEmail?: string,
+  email?: string,
+): Promise<{
+  ok: boolean;
+  record?: TrialRecord;
+  sweep?: { checked: number; kicked: number; skipped: number; failed: number };
+}> {
+  const res = await fetch("/api/trials", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, groupKey: groupEmail, email }),
+  });
+  return jsonOrThrow<{
+    ok: boolean;
+    record?: TrialRecord;
+    sweep?: { checked: number; kicked: number; skipped: number; failed: number };
+  }>(res);
 }
 
 // ===== Sổ cái nghiệp vụ dùng chung (CTV / học viên / giao dịch) qua /api/ledger =====

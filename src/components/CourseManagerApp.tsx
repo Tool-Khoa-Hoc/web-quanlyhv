@@ -33,7 +33,7 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import { FormEvent, MouseEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { FormEvent, MouseEvent, PointerEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ArenaMark } from "./ArenaMark";
 
@@ -76,6 +76,7 @@ import {
   apiCreateGroup,
   apiGroupToCourseGroup,
   apiLockStudentAccess,
+  apiManageTrial,
   apiRemoveMember,
   apiUpdateRole,
   apiUpdateTrialStatus,
@@ -89,6 +90,7 @@ import {
   roleFromApi,
   saveLedger,
   type LedgerData,
+  type TrialManageAction,
 } from "@/lib/admin-api";
 import { getErrorMessage } from "@/lib/error-message";
 import {
@@ -226,6 +228,153 @@ const expenseCategories: ExpenseCategory[] = [
   "office",
   "other",
 ];
+
+const TRIAL_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function useNowTick(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+function resolveTrialExpiryMs(record: TrialRecord): number | null {
+  if (record.expiresAt) {
+    const parsed = Date.parse(record.expiresAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const added = Date.parse(record.timestamp);
+  return Number.isFinite(added) ? added + TRIAL_WINDOW_MS : null;
+}
+
+function formatDateTimeVi(isoOrMs: string | number | undefined): string {
+  if (!isoOrMs) return "-";
+  const date = typeof isoOrMs === "number" ? new Date(isoOrMs) : new Date(isoOrMs);
+  if (Number.isNaN(date.getTime())) return "-";
+  return new Intl.DateTimeFormat("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+  }).format(date);
+}
+
+function formatTrialCountdown(
+  record: TrialRecord,
+  nowMs: number,
+): {
+  label: string;
+  sublabel: string;
+  badgeLabel: string;
+  tone: "active" | "warning" | "danger" | "success" | "muted" | "info";
+  progress: number;
+  isExpiringSoon: boolean;
+} {
+  const expiryMs = resolveTrialExpiryMs(record);
+  const autoStatus = record.autoKickStatus ?? "scheduled";
+
+  if (autoStatus === "kicked") {
+    return {
+      label: "Đã hết 24 giờ",
+      sublabel: record.autoKickAt ? `Kick lúc ${formatDateTimeVi(record.autoKickAt)}` : "Đã gỡ khỏi nhóm",
+      badgeLabel: record.removedSheetHocDtht ? "Đã kick (+sheet)" : "Đã kick",
+      tone: "muted",
+      progress: 0,
+      isExpiringSoon: false,
+    };
+  }
+  if (autoStatus === "skipped_registered" || record.status === "da_dang_ky") {
+    return {
+      label: "Đã đăng ký",
+      sublabel: "Tự hủy lịch kick",
+      badgeLabel: "Đã ĐK · Giữ",
+      tone: "success",
+      progress: 1,
+      isExpiringSoon: false,
+    };
+  }
+  if (autoStatus === "cancelled") {
+    return {
+      label: "Đã hủy hẹn",
+      sublabel: record.autoKickAt ? `Lúc ${formatDateTimeVi(record.autoKickAt)}` : "Hủy thủ công",
+      badgeLabel: "Đã hủy hẹn",
+      tone: "muted",
+      progress: 0,
+      isExpiringSoon: false,
+    };
+  }
+  if (autoStatus === "skipped_internal") {
+    return {
+      label: "Nội bộ domain",
+      sublabel: "Không tự động kick",
+      badgeLabel: "Nội bộ",
+      tone: "info",
+      progress: 1,
+      isExpiringSoon: false,
+    };
+  }
+  if (autoStatus === "skipped_privileged") {
+    return {
+      label: "Quản trị nhóm",
+      sublabel: "Không tự động kick",
+      badgeLabel: "Owner/Manager",
+      tone: "info",
+      progress: 1,
+      isExpiringSoon: false,
+    };
+  }
+  if (autoStatus === "failed") {
+    return {
+      label: "Lỗi tự động kick",
+      sublabel: record.autoKickError || "Cần kiểm tra hoặc kick tay",
+      badgeLabel: "Lỗi kick",
+      tone: "danger",
+      progress: 0,
+      isExpiringSoon: false,
+    };
+  }
+
+  if (!expiryMs) {
+    return {
+      label: "Đang thử 24h",
+      sublabel: "Chưa có mốc hết hạn",
+      badgeLabel: "Hẹn 24h",
+      tone: "active",
+      progress: 0.5,
+      isExpiringSoon: false,
+    };
+  }
+
+  const remainingMs = expiryMs - nowMs;
+  if (remainingMs <= 0) {
+    return {
+      label: "Đến hạn kick",
+      sublabel: `Hạn ${formatDateTimeVi(expiryMs)}`,
+      badgeLabel: "Quá hạn",
+      tone: "danger",
+      progress: 0,
+      isExpiringSoon: true,
+    };
+  }
+
+  const totalMinutes = Math.ceil(remainingMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const label = hours > 0 ? `Còn ${hours}g ${String(mins).padStart(2, "0")}p` : `Còn ${mins} phút`;
+  const isExpiringSoon = remainingMs <= 3 * 60 * 60 * 1000;
+  const progress = Math.max(0.04, Math.min(1, remainingMs / TRIAL_WINDOW_MS));
+
+  return {
+    label,
+    sublabel: `Kick lúc ${formatDateTimeVi(expiryMs)}`,
+    badgeLabel: isExpiringSoon ? "Sắp hết hạn" : "Hẹn 24h",
+    tone: isExpiringSoon ? "warning" : "active",
+    progress,
+    isExpiringSoon,
+  };
+}
 
 /**
  * Tìm CTV theo email (tài khoản domain). Chưa có thì tạo mới với hoa hồng mặc định 50%.
@@ -748,7 +897,7 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       ownerShare: 0,
       paymentStatus: "pending",
       trialResult: "dang_thu",
-      trialEndDate: form.trialEndDate,
+      trialEndDate: form.trialEndDate || addDaysISO(1),
       note: form.note,
     };
 
@@ -766,7 +915,7 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       };
     });
     if (trialGroup?.groupEmail) {
-      // Ghi lên Sheet (kho chung) để CTV cũng thấy + gắn người thêm.
+      // Ghi lên kho chung (Redis) + đặt lịch workflow tự động kick sau đúng 24 giờ.
       settleMemberJob(
         job.id,
         apiAddTrial(
@@ -776,7 +925,10 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
           form.courseType,
           ctv.email,
           ctv.name,
-        ).then(loadTrialRecords),
+        ).then(async () => {
+          await loadTrialRecords();
+          notify(`Đã thêm ${gmail} vào nhóm học thử và hẹn tự động kick sau 24 giờ.`, "success");
+        }),
       );
     }
     setModal(null);
@@ -951,14 +1103,47 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
     }));
   }
 
-  // Đổi trạng thái học thử trên kho chung (Sheet) — dùng cho bảng đồng bộ ở admin.
+  // Đổi trạng thái học thử trên kho chung — chuyển "da_dang_ky" sẽ tự hủy kick 24h.
   async function updateServerTrialStatus(groupEmail: string, email: string, status: TrialStatus) {
     try {
       await apiUpdateTrialStatus(groupEmail, email, status);
       await loadTrialRecords();
+      if (status === "da_dang_ky") {
+        notify(`Đã chuyển ${email} sang Đã đăng ký và hủy hẹn kick 24h.`, "success");
+      }
     } catch (error) {
       const message = getErrorMessage(error);
-      setAdminNotice(`Không đổi được trạng thái học thử: ${message}`);
+      notify(`Không đổi được trạng thái học thử: ${message}`, "error");
+    }
+  }
+
+  async function manageServerTrial(
+    action: TrialManageAction,
+    groupEmail?: string,
+    email?: string,
+  ) {
+    try {
+      const res = await apiManageTrial(action, groupEmail, email);
+      await loadTrialRecords();
+      if (isAdmin) void loadCtvActivityJobs();
+      if (action === "kick_now") {
+        notify(`Đã kick ${email} khỏi nhóm học thử.`, "success");
+      } else if (action === "cancel_kick") {
+        notify(`Đã hủy lịch tự động kick cho ${email}.`, "info");
+      } else if (action === "extend_24h") {
+        notify(`Đã gia hạn thêm 24 giờ học thử cho ${email}.`, "success");
+      } else if (action === "sweep_due") {
+        const s = res.sweep;
+        notify(
+          s && s.checked > 0
+            ? `Đã quét ${s.checked} học thử quá hạn: kick ${s.kicked}, bỏ qua ${s.skipped}, lỗi ${s.failed}.`
+            : "Không có học thử nào đang quá hạn 24 giờ.",
+          s && s.failed > 0 ? "error" : "success",
+        );
+      }
+    } catch (error) {
+      const message = getErrorMessage(error);
+      notify(`Thao tác học thử thất bại: ${message}`, "error");
     }
   }
 
@@ -1012,7 +1197,14 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
       settleMemberJob(addJob.id, apiAddMember(paidGroup.groupEmail, student.gmail, "member"));
       const trialGroup = state.groups.find((item) => item.id === trial.groupId);
       if (trialGroup?.groupEmail) {
-        settleMemberJob(removeJob.id, apiRemoveMember(trialGroup.groupEmail, student.gmail));
+        settleMemberJob(
+          removeJob.id,
+          apiRemoveMember(trialGroup.groupEmail, student.gmail).then(() =>
+            apiUpdateTrialStatus(trialGroup.groupEmail, student.gmail, "da_dang_ky")
+              .then(loadTrialRecords)
+              .catch(() => {}),
+          ),
+        );
       }
     }
     setActiveView("students");
@@ -1708,14 +1900,6 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
                 >
                   <Filter size={18} aria-hidden="true" />
                 </button>
-                <button
-                  className="button secondary mobile-cashflow-button"
-                  type="button"
-                  onClick={() => setActiveView("cashflow")}
-                >
-                  <TrendingUp size={17} />
-                  <span>Dòng tiền</span>
-                </button>
                 <button className="button secondary" type="button" onClick={() => openEnrollmentModal("trial")}>
                   <FlaskConical size={17} />
                   <span>Thêm học thử</span>
@@ -1726,7 +1910,7 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
                 </button>
               </>
             ) : null}
-            <a className="button ghost" href="/api/auth/logout" title="Đăng xuất" aria-label="Đăng xuất">
+            <a className="button ghost topbar-logout" href="/api/auth/logout" title="Đăng xuất" aria-label="Đăng xuất">
               <LogOut size={17} aria-hidden="true" />
               <span>Đăng xuất</span>
             </a>
@@ -1788,6 +1972,7 @@ export function CourseManagerApp({ session }: { session: ClientSession }) {
               onUpdateResult={updateTrialResult}
               onConvertTrial={convertTrial}
               onUpdateServerStatus={updateServerTrialStatus}
+              onManageTrial={manageServerTrial}
               onLockStudent={lockStudentAccess}
               onAddGroup={addGroup}
               onDeleteGroup={deleteGroup}
@@ -1940,6 +2125,7 @@ function StudentWorkspace({
   onUpdateResult,
   onConvertTrial,
   onUpdateServerStatus,
+  onManageTrial,
   onLockStudent,
   onAddGroup,
   onDeleteGroup,
@@ -1976,6 +2162,7 @@ function StudentWorkspace({
   onUpdateResult: (id: string, result: TrialResult) => void;
   onConvertTrial: (id: string) => void;
   onUpdateServerStatus: (groupEmail: string, email: string, status: TrialStatus) => void;
+  onManageTrial: (action: TrialManageAction, groupEmail?: string, email?: string) => Promise<void>;
   onLockStudent: (studentId: string) => Promise<ApiLockStudentResult | undefined>;
   onAddGroup: (form: GroupFormState) => void;
   onDeleteGroup: (groupId: string) => void;
@@ -2013,6 +2200,7 @@ function StudentWorkspace({
         onAddMember={onAddMember}
         onRemoveMember={onRemoveMember}
         onUpdateRole={onUpdateRole}
+        onManageTrial={onManageTrial}
         focusGroupId={focusGroupId}
         onFocusGroupHandled={onFocusGroupHandled}
       />
@@ -2063,7 +2251,9 @@ function StudentWorkspace({
           onUpdateResult={onUpdateResult}
           onConvertTrial={onConvertTrial}
           onUpdateServerStatus={onUpdateServerStatus}
+          onManageTrial={onManageTrial}
           onCancelEnrollment={onCancelEnrollment}
+          requestConfirm={requestConfirm}
         />
       ) : null}
 
@@ -2079,13 +2269,14 @@ function StudentWorkspace({
           trialRecords={trialRecords}
           onAddGroup={onAddGroup}
           onDeleteGroup={onDeleteGroup}
-        requestConfirm={requestConfirm}
-        loadingMembersId={loadingMembersId}
+          requestConfirm={requestConfirm}
+          loadingMembersId={loadingMembersId}
           onSyncFromGoogle={onSyncFromGoogle}
           onOpenGroup={onOpenGroup}
           onAddMember={onAddMember}
           onRemoveMember={onRemoveMember}
           onUpdateRole={onUpdateRole}
+          onManageTrial={onManageTrial}
           focusGroupId={focusGroupId}
           onFocusGroupHandled={onFocusGroupHandled}
         />
@@ -2138,7 +2329,7 @@ function TransactionsView({
         title="Giao dịch"
         subtitle="Theo dõi đăng ký trả phí, snapshot hoa hồng và tiền CTV đã chuyển."
       />
-      <div className="metric-grid cash-metric-grid">
+      <div className="metric-grid metric-grid-4">
         <MetricCard label="Doanh số" value={currency(cash.tuition)} icon={ReceiptText} tone="slate" />
         <MetricCard label="Anh nhận" value={currency(cash.expected)} icon={CircleDollarSign} tone="blue" />
         <MetricCard label="Đã thu" value={currency(cash.received)} icon={CheckCircle2} tone="green" />
@@ -2161,7 +2352,7 @@ function TransactionsView({
         }
       />
       <section className="panel">
-        <DataTable>
+        <DataTable className="mobile-card-table">
           <thead>
             <tr>
               <th scope="col">Ngày</th>
@@ -2316,7 +2507,7 @@ function CashflowView({
         </div>
       </div>
 
-      <div className="metric-grid cash-metric-grid">
+      <div className="metric-grid metric-grid-5 cash-metric-grid">
         <MetricCard label="Đã thu" value={currency(summary.income)} icon={CheckCircle2} tone="green" />
         <MetricCard label="Chờ thu" value={currency(pending)} icon={Clock3} tone="amber" negative={pending > 0} />
         <MetricCard label="Tổng chi" value={currency(summary.expense)} icon={ReceiptText} tone="slate" />
@@ -2382,7 +2573,7 @@ function CashflowView({
                 : "Theo tháng"
           }
         />
-        <DataTable className="cashflow-period-table">
+        <DataTable className="cashflow-period-table mobile-card-table">
           <thead>
             <tr>
               <th scope="col">Kỳ</th>
@@ -2396,7 +2587,7 @@ function CashflowView({
             {series.length ? (
               [...series].reverse().map((item) => (
                 <tr key={item.key}>
-                  <td data-label="Kỳ"><strong>{item.label}</strong></td>
+                  <td className="card-primary" data-label="Kỳ"><strong>{item.label}</strong></td>
                   <td data-label="Thu" className="numeric money-cell cashflow-income">{currency(item.income)}</td>
                   <td data-label="Chi" className="numeric money-cell cashflow-expense">{currency(item.expense)}</td>
                   <td data-label="Ròng" className={`numeric money-cell ${item.net < 0 ? "negative" : "cashflow-net"}`}>
@@ -2425,7 +2616,7 @@ function CashflowView({
             <span>Thêm khoản chi</span>
           </button>
         </div>
-        <DataTable className="expense-table">
+        <DataTable className="expense-table mobile-card-table">
           <thead>
             <tr>
               <th scope="col">Ngày</th>
@@ -2439,11 +2630,11 @@ function CashflowView({
             {sortedExpenses.length ? (
               sortedExpenses.map((expense) => (
                 <tr key={expense.id}>
-                  <td data-label="Ngày">{shortDate(expense.date)}</td>
+                  <td className="card-primary" data-label="Ngày">{shortDate(expense.date)}</td>
                   <td data-label="Danh mục"><StatusBadge variant="warning">{expenseCategoryLabel(expense.category)}</StatusBadge></td>
                   <td data-label="Số tiền" className="numeric money-cell cashflow-expense">{currency(expense.amount)}</td>
                   <td data-label="Ghi chú">{expense.note || "-"}</td>
-                  <td className="row-actions">
+                  <td className="row-actions card-actions">
                     <button className="mini-button" type="button" onClick={() => setExpenseModal(expense)}>
                       <Pencil size={14} /> Sửa
                     </button>
@@ -2501,16 +2692,17 @@ function CashflowChart({
   data: Array<{ key: string; label: string; income: number; expense: number; net: number; cumulative: number }>;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
 
   if (!data.length) return <EmptyState label="Chưa có dữ liệu để vẽ biểu đồ." />;
 
-  // Không gian vẽ (đơn vị SVG). Chừa lề trái cho nhãn trục tiền.
-  const W = 760;
-  const H = 300;
-  const mLeft = 52;
-  const mRight = 14;
+  // Không gian vẽ SVG (lề trái gọn vì nhãn trục tiền render bằng HTML trong .cf-yaxis để luôn rõ nét ở mọi màn hình).
+  const W = 700;
+  const H = 280;
+  const mLeft = 12;
+  const mRight = 12;
   const mTop = 16;
-  const mBottom = 26;
+  const mBottom = 18;
   const plotLeft = mLeft;
   const plotRight = W - mRight;
   const plotTop = mTop;
@@ -2541,81 +2733,122 @@ function CashflowChart({
   // Nhãn ngày thưa ra để trục dưới không chật.
   const labelStep = Math.max(1, Math.ceil(data.length / 12));
   const activeItem = active != null ? data[active] : null;
-  const tooltipLeft = active != null ? Math.min(Math.max((centers[active] / W) * 100, 16), 84) : 50;
+  const tooltipLeft = active != null ? Math.min(Math.max((centers[active] / W) * 100, 18), 82) : 50;
 
-  const onMove = (event: MouseEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const relX = ((event.clientX - rect.left) / rect.width) * W;
+  const indexFromClientX = (clientX: number, target: HTMLDivElement) => {
+    const rect = target.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * W;
     const index = Math.round((relX - plotLeft) / slotW - 0.5);
-    setActive(Math.min(Math.max(index, 0), data.length - 1));
+    return Math.min(Math.max(index, 0), data.length - 1);
+  };
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    lastPointerTypeRef.current = event.pointerType;
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse") return;
+    setActive(indexFromClientX(event.clientX, event.currentTarget));
+  };
+
+  const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "mouse") return;
+    setActive(null);
+  };
+
+  const handlePlotClick = (event: MouseEvent<HTMLDivElement>) => {
+    const index = indexFromClientX(event.clientX, event.currentTarget);
+    if (lastPointerTypeRef.current === "mouse") {
+      setActive(index);
+      return;
+    }
+    setActive((prev) => (prev === index ? null : index));
   };
 
   return (
     <div className="cf-chart">
-      <div className="cf-plot" onMouseMove={onMove} onMouseLeave={() => setActive(null)}>
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Biểu đồ thu, chi và dòng tiền ròng theo kỳ">
+      <div className="cf-frame">
+        <div className="cf-yaxis" aria-hidden="true">
           {ticks.map((tick) => (
-            <g key={tick}>
-              <line x1={plotLeft} x2={plotRight} y1={y(tick)} y2={y(tick)} className={tick === 0 ? "cf-axis" : "cf-grid"} />
-              <text x={plotLeft - 8} y={y(tick)} className="cf-ytick" dominantBaseline="middle" textAnchor="end">
-                {cfCompactMoney(tick)}
-              </text>
-            </g>
+            <span key={tick} className="cf-ytick" style={{ top: `${(y(tick) / H) * 100}%` }}>
+              {cfCompactMoney(tick)}
+            </span>
           ))}
+        </div>
 
-          {active != null ? (
-            <line x1={centers[active]} x2={centers[active]} y1={plotTop} y2={plotBottom} className="cf-guide" />
-          ) : null}
+        <div
+          className="cf-plot"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerLeave={handlePointerLeave}
+          onClick={handlePlotClick}
+        >
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Biểu đồ thu, chi và dòng tiền ròng theo kỳ">
+            {ticks.map((tick) => (
+              <line
+                key={tick}
+                x1={plotLeft}
+                x2={plotRight}
+                y1={y(tick)}
+                y2={y(tick)}
+                className={tick === 0 ? "cf-axis" : "cf-grid"}
+              />
+            ))}
 
-          {data.map((item, index) => {
-            const incomeY = y(item.income);
-            const expenseY = y(item.expense);
-            const isActive = index === active;
-            return (
-              <g key={item.key} className={isActive ? "cf-col active" : "cf-col"}>
-                <rect
-                  x={centers[index] - barW - 1}
-                  y={Math.min(incomeY, zeroY)}
-                  width={barW}
-                  height={Math.max(Math.abs(zeroY - incomeY), 1)}
-                  rx="2"
-                  className="cf-income"
-                />
-                <rect
-                  x={centers[index] + 1}
-                  y={Math.min(expenseY, zeroY)}
-                  width={barW}
-                  height={Math.max(Math.abs(zeroY - expenseY), 1)}
-                  rx="2"
-                  className="cf-expense"
-                />
-              </g>
-            );
-          })}
+            {active != null ? (
+              <line x1={centers[active]} x2={centers[active]} y1={plotTop} y2={plotBottom} className="cf-guide" />
+            ) : null}
 
-          <polyline points={netPoints} className="cf-net" vectorEffect="non-scaling-stroke" />
+            {data.map((item, index) => {
+              const incomeY = y(item.income);
+              const expenseY = y(item.expense);
+              const isActive = index === active;
+              return (
+                <g key={item.key} className={isActive ? "cf-col active" : "cf-col"}>
+                  <rect
+                    x={centers[index] - barW - 1}
+                    y={Math.min(incomeY, zeroY)}
+                    width={barW}
+                    height={Math.max(Math.abs(zeroY - incomeY), 1)}
+                    rx="2"
+                    className="cf-income"
+                  />
+                  <rect
+                    x={centers[index] + 1}
+                    y={Math.min(expenseY, zeroY)}
+                    width={barW}
+                    height={Math.max(Math.abs(zeroY - expenseY), 1)}
+                    rx="2"
+                    className="cf-expense"
+                  />
+                </g>
+              );
+            })}
+
+            <polyline points={netPoints} className="cf-net" vectorEffect="non-scaling-stroke" />
+            {activeItem ? (
+              <circle cx={centers[active as number]} cy={y(activeItem.net)} r="4.5" className="cf-net-dot" />
+            ) : null}
+          </svg>
+
           {activeItem ? (
-            <circle cx={centers[active as number]} cy={y(activeItem.net)} r="4.5" className="cf-net-dot" />
+            <div className="cf-tooltip" style={{ left: `${tooltipLeft}%` }} aria-hidden="true">
+              <strong>{activeItem.label}</strong>
+              <span className="cf-tt-row"><i className="income" />Thu<b>{currency(activeItem.income)}</b></span>
+              <span className="cf-tt-row"><i className="expense" />Chi<b>{currency(activeItem.expense)}</b></span>
+              <span className="cf-tt-row"><i className="net" />Ròng<b className={activeItem.net < 0 ? "neg" : ""}>{currency(activeItem.net)}</b></span>
+              <span className="cf-tt-cum">Lũy kế {currency(activeItem.cumulative)}</span>
+            </div>
           ) : null}
-        </svg>
+        </div>
 
-        {activeItem ? (
-          <div className="cf-tooltip" style={{ left: `${tooltipLeft}%` }} aria-hidden="true">
-            <strong>{activeItem.label}</strong>
-            <span className="cf-tt-row"><i className="income" />Thu<b>{currency(activeItem.income)}</b></span>
-            <span className="cf-tt-row"><i className="expense" />Chi<b>{currency(activeItem.expense)}</b></span>
-            <span className="cf-tt-row"><i className="net" />Ròng<b className={activeItem.net < 0 ? "neg" : ""}>{currency(activeItem.net)}</b></span>
-            <span className="cf-tt-cum">Lũy kế {currency(activeItem.cumulative)}</span>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="cf-xaxis" aria-hidden="true">
-        {data.map((item, index) => (
-          <span key={item.key} className={index === active ? "active" : undefined}>
-            {index % labelStep === 0 || index === data.length - 1 ? item.label : ""}
-          </span>
-        ))}
+        <div className="cf-xaxis" aria-hidden="true">
+          {data.map((item, index) => (
+            <span key={item.key} className={index === active ? "active" : undefined}>
+              {index % labelStep === 0 || index === data.length - 1 ? item.label : ""}
+            </span>
+          ))}
+        </div>
       </div>
 
       <div className="cf-legend" aria-label="Chú giải biểu đồ">
@@ -2638,7 +2871,9 @@ function TrialsView({
   onUpdateResult,
   onConvertTrial,
   onUpdateServerStatus,
+  onManageTrial,
   onCancelEnrollment,
+  requestConfirm,
 }: {
   state: AppState;
   rows: Enrollment[];
@@ -2650,157 +2885,378 @@ function TrialsView({
   onUpdateResult: (id: string, result: TrialResult) => void;
   onConvertTrial: (id: string) => void;
   onUpdateServerStatus: (groupEmail: string, email: string, status: TrialStatus) => void;
+  onManageTrial: (action: TrialManageAction, groupEmail?: string, email?: string) => Promise<void>;
   onCancelEnrollment: (id: string) => void;
+  requestConfirm: (request: ConfirmRequest) => void;
 }) {
+  const nowMs = useNowTick(30_000);
+  const [viewFilter, setViewFilter] = useState<
+    "all" | "active" | "expiring" | "kicked" | "da_dang_ky" | "khong_dang_ky"
+  >("all");
+  const [ctvRecordFilter, setCtvRecordFilter] = useState("all");
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const studentMap = byId(state.students);
   const ctvMap = byId(state.ctvs);
+
+  const ctvEmails = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of trialRecords) {
+      const e = r.ctvEmail.trim().toLowerCase();
+      if (e && !map.has(e)) map.set(e, r.ctvName || r.ctvEmail);
+    }
+    return Array.from(map.entries());
+  }, [trialRecords]);
+
+  const kpi = useMemo(() => {
+    let active = 0;
+    let expiring = 0;
+    let kicked = 0;
+    let registered = 0;
+    for (const record of trialRecords) {
+      const cd = formatTrialCountdown(record, nowMs);
+      if (record.status === "da_dang_ky" || record.autoKickStatus === "skipped_registered") {
+        registered += 1;
+      } else if (record.autoKickStatus === "kicked") {
+        kicked += 1;
+      } else if ((record.autoKickStatus ?? "scheduled") === "scheduled") {
+        active += 1;
+        if (cd.isExpiringSoon) expiring += 1;
+      }
+    }
+    return { active, expiring, kicked, registered };
+  }, [trialRecords, nowMs]);
+
+  const filteredRecords = useMemo(() => {
+    return trialRecords.filter((record) => {
+      if (ctvRecordFilter !== "all" && record.ctvEmail.trim().toLowerCase() !== ctvRecordFilter) {
+        return false;
+      }
+      const cd = formatTrialCountdown(record, nowMs);
+      if (viewFilter === "active") {
+        return (record.autoKickStatus ?? "scheduled") === "scheduled" && record.status !== "da_dang_ky";
+      }
+      if (viewFilter === "expiring") {
+        return (record.autoKickStatus ?? "scheduled") === "scheduled" && cd.isExpiringSoon;
+      }
+      if (viewFilter === "kicked") {
+        return record.autoKickStatus === "kicked";
+      }
+      if (viewFilter === "da_dang_ky") {
+        return record.status === "da_dang_ky" || record.autoKickStatus === "skipped_registered";
+      }
+      if (viewFilter === "khong_dang_ky") {
+        return record.status === "khong_dang_ky";
+      }
+      return true;
+    });
+  }, [trialRecords, ctvRecordFilter, viewFilter, nowMs]);
+
+  async function runAction(
+    key: string,
+    action: TrialManageAction,
+    groupEmail?: string,
+    email?: string,
+  ) {
+    setBusyKey(key);
+    try {
+      await onManageTrial(action, groupEmail, email);
+    } finally {
+      setBusyKey(null);
+    }
+  }
 
   return (
     <>
       <PageTitle
-        title="Học thử"
-        subtitle="Quản lý học thử, kết quả chuyển đổi và việc xóa khỏi nhóm học thử khi cần."
+        title="Học thử · Tự động 24 giờ"
+        subtitle="Học viên mới thêm vào nhóm học thử được tự động gỡ sau đúng 24 giờ (và gỡ sheet-hoc-dtht nếu chưa vào nhóm trả phí). Chuyển sang Đã đăng ký sẽ tự hủy hẹn kick."
       />
+
+      <div className="trial-kpi-grid">
+        <MetricCard label="Đang học thử (24h)" value={String(kpi.active)} icon={Clock3} tone="blue" />
+        <MetricCard label="Sắp hết hạn (< 3h)" value={String(kpi.expiring)} icon={AlertTriangle} tone="amber" />
+        <MetricCard label="Đã tự động kick" value={String(kpi.kicked)} icon={LockKeyhole} tone="slate" />
+        <MetricCard label="Đã đăng ký" value={String(kpi.registered)} icon={CheckCircle2} tone="green" />
+      </div>
+
+      <div className="filter-bar trial-toolbar">
+        <div className="trial-toolbar-left">
+          <label className="inline-filter">
+            <SlidersHorizontal size={17} aria-hidden="true" />
+            <select
+              aria-label="Lọc học thử theo CTV"
+              value={ctvRecordFilter}
+              onChange={(event) => setCtvRecordFilter(event.target.value)}
+            >
+              <option value="all">Tất cả CTV ({trialRecords.length})</option>
+              {ctvEmails.map(([email, name]) => (
+                <option key={email} value={email}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="button secondary"
+            type="button"
+            disabled={busyKey === "sweep"}
+            onClick={() => void runAction("sweep", "sweep_due")}
+            title="Kiểm tra và kick ngay các học viên đã quá hạn 24 giờ"
+          >
+            <RefreshCw size={16} />
+            <span>{busyKey === "sweep" ? "Đang quét…" : "Quét quá hạn"}</span>
+          </button>
+        </div>
+        <Segmented
+          value={viewFilter}
+          options={[
+            { value: "all", label: `Tất cả (${trialRecords.length})` },
+            { value: "active", label: `Đang thử (${kpi.active})` },
+            { value: "expiring", label: `Sắp hết hạn (${kpi.expiring})` },
+            { value: "kicked", label: `Đã kick (${kpi.kicked})` },
+            { value: "da_dang_ky", label: `Đã ĐK (${kpi.registered})` },
+          ]}
+          onChange={(value) => setViewFilter(value as typeof viewFilter)}
+        />
+      </div>
 
       <section className="panel">
         <PanelHeader
-          title="Học thử đồng bộ (CTV ↔ Admin)"
-          action={`${trialRecords.length} bản ghi từ Google Sheet`}
+          title="Theo dõi học thử 24h (CTV ↔ Admin)"
+          action={`${filteredRecords.length}/${trialRecords.length} học viên`}
         />
-        <DataTable>
+        <DataTable className="mobile-card-table trial-sync-table">
           <thead>
             <tr>
               <th scope="col">Học viên</th>
-              <th scope="col">Khóa học thử</th>
-              <th scope="col">CTV (email)</th>
-              <th scope="col">Nhóm</th>
-              <th scope="col">Trạng thái</th>
-            </tr>
-          </thead>
-          <tbody>
-            {trialRecords.length ? (
-              trialRecords.map((record) => (
-                <tr key={`${record.groupEmail}-${record.studentEmail}`}>
-                  <td>
-                    <strong>{record.studentEmail}</strong>
-                    <span className="table-subtext">{record.studentName || "-"}</span>
-                  </td>
-                  <td>{record.trialCourse || "-"}</td>
-                  <td>{record.ctvEmail || "-"}</td>
-                  <td>{record.groupEmail}</td>
-                  <td>
-                    <select
-                      className="select compact"
-                      value={
-                        ["dang_thu", "da_dang_ky", "khong_dang_ky"].includes(record.status)
-                          ? record.status
-                          : "dang_thu"
-                      }
-                      onChange={(event) =>
-                        onUpdateServerStatus(
-                          record.groupEmail,
-                          record.studentEmail,
-                          event.target.value as TrialStatus,
-                        )
-                      }
-                      aria-label={`Cập nhật trạng thái học thử của ${record.studentEmail}`}
-                    >
-                      <option value="dang_thu">Đang thử</option>
-                      <option value="da_dang_ky">Đã đăng ký</option>
-                      <option value="khong_dang_ky">Không đăng ký</option>
-                    </select>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <EmptyTableRow
-                colSpan={5}
-                label="Chưa có học thử đồng bộ. CTV thêm học viên kèm 'Khóa học thử' sẽ hiện ở đây."
-              />
-            )}
-          </tbody>
-        </DataTable>
-      </section>
-      <FilterBar
-        state={state}
-        ctvFilter={ctvFilter}
-        onCtvFilter={onCtvFilter}
-        right={
-          <Segmented
-            value={trialFilter}
-            options={[
-              { value: "all", label: "Tất cả" },
-              { value: "dang_thu", label: "Đang thử" },
-              { value: "da_dang_ky", label: "Đã đăng ký" },
-              { value: "khong_dang_ky", label: "Không đăng ký" },
-            ]}
-            onChange={(value) => onTrialFilter(value as "all" | TrialResult)}
-          />
-        }
-      />
-      <section className="panel">
-        <DataTable>
-          <thead>
-            <tr>
-              <th scope="col">Ngày thử</th>
-              <th scope="col">Gmail học viên</th>
+              <th scope="col">Khóa / Nhóm</th>
               <th scope="col">CTV</th>
-              <th scope="col">Môn/Combo</th>
-              <th scope="col">Hết hạn</th>
-              <th scope="col">Kết quả</th>
+              <th scope="col">Đếm ngược 24h</th>
+              <th scope="col">Tự động kick</th>
+              <th scope="col">Trạng thái</th>
               <th scope="col"></th>
             </tr>
           </thead>
           <tbody>
-            {rows.length ? (
-              rows.map((item) => {
-                const student = studentMap.get(item.studentId);
-                const ctv = ctvMap.get(item.ctvId);
+            {filteredRecords.length ? (
+              filteredRecords.map((record) => {
+                const rowKey = `${record.groupEmail}|${record.studentEmail}`;
+                const cd = formatTrialCountdown(record, nowMs);
+                const isScheduled = (record.autoKickStatus ?? "scheduled") === "scheduled";
+                const isKicked = record.autoKickStatus === "kicked";
                 return (
-                  <tr key={item.id}>
-                    <td>{shortDate(item.date)}</td>
-                    <td>
-                      <strong>{student?.gmail}</strong>
-                      <span className="table-subtext">{student?.name}</span>
+                  <tr key={rowKey}>
+                    <td className="card-primary" data-label="Học viên">
+                      <strong>{record.studentEmail}</strong>
+                      <span className="table-subtext">
+                        {record.studentName || "Chưa có tên"} · Thêm {formatDateTimeVi(record.timestamp)}
+                      </span>
                     </td>
-                    <td>{ctv?.name}</td>
-                    <td>{item.courseType}</td>
-                    <td>{item.trialEndDate ? shortDate(item.trialEndDate) : "Chưa đặt"}</td>
-                    <td>
+                    <td data-label="Khóa / Nhóm">
+                      <strong>{record.trialCourse || "Học thử"}</strong>
+                      <span className="table-subtext">{record.groupEmail}</span>
+                    </td>
+                    <td data-label="CTV">
+                      <span>{record.ctvName || "-"}</span>
+                      {record.ctvEmail ? (
+                        <span className="table-subtext">{record.ctvEmail}</span>
+                      ) : null}
+                    </td>
+                    <td data-label="Đếm ngược 24h">
+                      <div className="trial-countdown-cell">
+                        <strong className={`trial-time tone-${cd.tone}`}>{cd.label}</strong>
+                        <span className="table-subtext">{cd.sublabel}</span>
+                        {isScheduled ? (
+                          <span className="trial-progress-track" aria-hidden="true">
+                            <span
+                              className={`trial-progress-fill tone-${cd.tone}`}
+                              style={{ width: `${Math.round(cd.progress * 100)}%` }}
+                            />
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td data-label="Tự động kick">
+                      <span className={`trial-kick-pill tone-${cd.tone}`}>{cd.badgeLabel}</span>
+                    </td>
+                    <td data-label="Trạng thái">
                       <select
                         className="select compact"
-                        value={item.trialResult ?? "dang_thu"}
-                        onChange={(event) => onUpdateResult(item.id, event.target.value as TrialResult)}
-                        aria-label="Cập nhật kết quả học thử"
+                        value={
+                          ["dang_thu", "da_dang_ky", "khong_dang_ky"].includes(record.status)
+                            ? record.status
+                            : "dang_thu"
+                        }
+                        onChange={(event) =>
+                          onUpdateServerStatus(
+                            record.groupEmail,
+                            record.studentEmail,
+                            event.target.value as TrialStatus,
+                          )
+                        }
+                        aria-label={`Cập nhật trạng thái học thử của ${record.studentEmail}`}
                       >
                         <option value="dang_thu">Đang thử</option>
                         <option value="da_dang_ky">Đã đăng ký</option>
                         <option value="khong_dang_ky">Không đăng ký</option>
                       </select>
                     </td>
-                    <td className="row-actions">
-                      <button className="mini-button" type="button" onClick={() => onConvertTrial(item.id)}>
-                        Chuyển trả phí
-                      </button>
+                    <td className="row-actions card-actions">
                       <button
-                        className="mini-button danger"
+                        className="mini-button"
                         type="button"
-                        onClick={() => onCancelEnrollment(item.id)}
-                        title="Hủy đăng ký và xóa khỏi Google Group"
+                        disabled={busyKey === `${rowKey}:extend`}
+                        onClick={() =>
+                          void runAction(
+                            `${rowKey}:extend`,
+                            "extend_24h",
+                            record.groupEmail,
+                            record.studentEmail,
+                          )
+                        }
+                        title={isKicked ? "Thêm lại và gia hạn 24 giờ" : "Gia hạn thêm 24 giờ học thử"}
                       >
-                        <Trash2 size={14} />
-                        Hủy
+                        +24h
                       </button>
+                      {isScheduled ? (
+                        <button
+                          className="mini-button ghost"
+                          type="button"
+                          disabled={busyKey === `${rowKey}:cancel`}
+                          onClick={() =>
+                            void runAction(
+                              `${rowKey}:cancel`,
+                              "cancel_kick",
+                              record.groupEmail,
+                              record.studentEmail,
+                            )
+                          }
+                          title="Hủy lịch tự động kick (giữ lại trong nhóm)"
+                        >
+                          Hủy hẹn
+                        </button>
+                      ) : null}
+                      {!isKicked ? (
+                        <button
+                          className="mini-button danger"
+                          type="button"
+                          disabled={busyKey === `${rowKey}:kick`}
+                          onClick={() =>
+                            requestConfirm({
+                              title: "Kick khỏi nhóm học thử",
+                              message: `Xóa ngay ${record.studentEmail} khỏi ${record.groupEmail}? Hệ thống cũng sẽ gỡ sheet-hoc-dtht nếu học viên chưa tham gia nhóm trả phí nào.`,
+                              confirmLabel: "Kick ngay",
+                              danger: true,
+                              onConfirm: () =>
+                                void runAction(
+                                  `${rowKey}:kick`,
+                                  "kick_now",
+                                  record.groupEmail,
+                                  record.studentEmail,
+                                ),
+                            })
+                          }
+                          title="Kick ngay khỏi nhóm học thử"
+                        >
+                          <Trash2 size={14} />
+                          Kick
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                 );
               })
             ) : (
-              <EmptyTableRow colSpan={7} label="Chưa có học thử nào." />
+              <EmptyTableRow
+                colSpan={7}
+                label="Chưa có học viên học thử nào khớp bộ lọc. Thêm học viên vào nhóm học thử sẽ tự đếm ngược 24 giờ tại đây."
+              />
             )}
           </tbody>
         </DataTable>
       </section>
+
+      {rows.length > 0 ? (
+        <>
+          <FilterBar
+            state={state}
+            ctvFilter={ctvFilter}
+            onCtvFilter={onCtvFilter}
+            right={
+              <Segmented
+                value={trialFilter}
+                options={[
+                  { value: "all", label: "Tất cả" },
+                  { value: "dang_thu", label: "Đang thử" },
+                  { value: "da_dang_ky", label: "Đã đăng ký" },
+                  { value: "khong_dang_ky", label: "Không đăng ký" },
+                ]}
+                onChange={(value) => onTrialFilter(value as "all" | TrialResult)}
+              />
+            }
+          />
+          <section className="panel">
+            <PanelHeader title="Hồ sơ học thử trên sổ cái" action={`${rows.length} bản ghi`} />
+            <DataTable className="mobile-card-table">
+              <thead>
+                <tr>
+                  <th scope="col">Ngày thử</th>
+                  <th scope="col">Gmail học viên</th>
+                  <th scope="col">CTV</th>
+                  <th scope="col">Môn/Combo</th>
+                  <th scope="col">Hết hạn</th>
+                  <th scope="col">Kết quả</th>
+                  <th scope="col"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((item) => {
+                  const student = studentMap.get(item.studentId);
+                  const ctv = ctvMap.get(item.ctvId);
+                  return (
+                    <tr key={item.id}>
+                      <td data-label="Ngày thử">{shortDate(item.date)}</td>
+                      <td className="card-primary" data-label="Gmail học viên">
+                        <strong>{student?.gmail}</strong>
+                        <span className="table-subtext">{student?.name}</span>
+                      </td>
+                      <td data-label="CTV">{ctv?.name}</td>
+                      <td data-label="Môn/Combo">{item.courseType}</td>
+                      <td data-label="Hết hạn">{item.trialEndDate ? shortDate(item.trialEndDate) : "24 giờ"}</td>
+                      <td data-label="Kết quả">
+                        <select
+                          className="select compact"
+                          value={item.trialResult ?? "dang_thu"}
+                          onChange={(event) => onUpdateResult(item.id, event.target.value as TrialResult)}
+                          aria-label="Cập nhật kết quả học thử"
+                        >
+                          <option value="dang_thu">Đang thử</option>
+                          <option value="da_dang_ky">Đã đăng ký</option>
+                          <option value="khong_dang_ky">Không đăng ký</option>
+                        </select>
+                      </td>
+                      <td className="row-actions card-actions">
+                        <button className="mini-button" type="button" onClick={() => onConvertTrial(item.id)}>
+                          Chuyển trả phí
+                        </button>
+                        <button
+                          className="mini-button danger"
+                          type="button"
+                          onClick={() => onCancelEnrollment(item.id)}
+                          title="Hủy đăng ký và xóa khỏi Google Group"
+                        >
+                          <Trash2 size={14} />
+                          Hủy
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </DataTable>
+          </section>
+        </>
+      ) : null}
     </>
   );
 }
@@ -2863,7 +3319,7 @@ function CtvView({
           title="CTV theo tài khoản domain"
           action={`${ctvAccounts.length} CTV đã thêm học thử`}
         />
-        <DataTable>
+        <DataTable className="mobile-card-table">
           <thead>
             <tr>
               <th scope="col">Email (domain)</th>
@@ -2876,18 +3332,18 @@ function CtvView({
             {ctvAccounts.length ? (
               ctvAccounts.map((account) => (
                 <tr key={account.email}>
-                  <td>
+                  <td className="card-primary" data-label="Email (domain)">
                     <strong>{account.email}</strong>
                   </td>
-                  <td>{account.name || "-"}</td>
-                  <td className="numeric">{account.count}</td>
-                  <td>{Array.from(account.courses).join(", ") || "-"}</td>
+                  <td data-label="Tên">{account.name || "-"}</td>
+                  <td className="numeric" data-label="Số học viên thử">{account.count}</td>
+                  <td data-label="Khóa đã thêm">{Array.from(account.courses).join(", ") || "-"}</td>
                 </tr>
               ))
             ) : (
               <EmptyTableRow
                 colSpan={4}
-                label="Chưa có CTV nào thêm học thử (đồng bộ từ Google Sheet)."
+                label="Chưa có CTV nào thêm học thử."
               />
             )}
           </tbody>
@@ -2932,7 +3388,7 @@ function CtvView({
       </div>
       <section className="panel">
         <PanelHeader title="Giao dịch theo CTV" action={`${state.enrollments.length} bản ghi`} />
-        <DataTable>
+        <DataTable className="mobile-card-table">
           <thead>
             <tr>
               <th scope="col">CTV</th>
@@ -2950,12 +3406,12 @@ function CtvView({
                 const student = model.studentMap.get(item.studentId);
                 return (
                   <tr key={item.id}>
-                    <td>{ctv?.name}</td>
-                    <td>{student?.gmail}</td>
-                    <td>{item.courseType}</td>
-                    <td className="numeric">{Math.round(item.commissionRateSnapshot * 100)}%</td>
-                    <td className="numeric money-cell">{currency(item.ownerShare)}</td>
-                    <td>
+                    <td className="card-primary" data-label="CTV">{ctv?.name}</td>
+                    <td data-label="Gmail">{student?.gmail}</td>
+                    <td data-label="Môn">{item.courseType}</td>
+                    <td className="numeric" data-label="Snapshot">{Math.round(item.commissionRateSnapshot * 100)}%</td>
+                    <td className="numeric money-cell" data-label="Anh nhận">{currency(item.ownerShare)}</td>
+                    <td data-label="Tiền">
                       <PaymentBadge status={item.paymentStatus} />
                     </td>
                   </tr>
@@ -3127,7 +3583,7 @@ function RevenueRanking({ state }: { state: AppState }) {
           </div>
 
           <div className="ranking-table-wrap">
-            <table className="data-table ranking-table">
+            <table className="data-table ranking-table mobile-card-table">
               <thead>
                 <tr>
                   <th scope="col">#</th>
@@ -3144,12 +3600,12 @@ function RevenueRanking({ state }: { state: AppState }) {
                   const receivedRate = row.commission ? Math.round((row.received / row.commission) * 100) : 0;
                   return (
                     <tr key={row.ctv.id}>
-                      <td>
+                      <td data-label="Hạng">
                         <span className={index < 3 ? "ranking-number top" : "ranking-number"}>
                           {index + 1}
                         </span>
                       </td>
-                      <td>
+                      <td className="card-primary" data-label="CTV">
                         <div className="ranking-table-person">
                           <div className="ranking-avatar small">
                             {row.ctv.name.trim().slice(0, 1).toUpperCase() || "C"}
@@ -3160,15 +3616,15 @@ function RevenueRanking({ state }: { state: AppState }) {
                           </div>
                         </div>
                       </td>
-                      <td className="numeric money-cell">
+                      <td className="numeric money-cell" data-label="Doanh số">
                         <strong>{currency(row.revenue)}</strong>
                       </td>
-                      <td className="numeric money-cell">
+                      <td className="numeric money-cell" data-label="Hoa hồng">
                         {currency(row.commission)}
                         <small className="ranking-received">{receivedRate}% đã thu</small>
                       </td>
-                      <td className="numeric">{row.orders}</td>
-                      <td>
+                      <td className="numeric" data-label="Đơn">{row.orders}</td>
+                      <td data-label="Tiến độ">
                         <div className="ranking-progress-cell">
                           <div className="ranking-progress-track" aria-label={`${progress}% so với người dẫn đầu`}>
                             <span style={{ width: `${progress}%` }} />
@@ -3297,6 +3753,7 @@ function GroupsView({
   onAddMember,
   onRemoveMember,
   onUpdateRole,
+  onManageTrial,
   focusGroupId = null,
   onFocusGroupHandled,
 }: {
@@ -3319,6 +3776,7 @@ function GroupsView({
   ) => void | Promise<void>;
   onRemoveMember: (memberId: string) => void;
   onUpdateRole: (memberId: string, role: GroupRole) => void;
+  onManageTrial: (action: TrialManageAction, groupEmail?: string, email?: string) => Promise<void>;
   /** Nhóm cần mở sẵn (bấm từ sidebar). Mở modal thành viên rồi báo cha đã xử lý. */
   focusGroupId?: string | null;
   onFocusGroupHandled?: () => void;
@@ -3577,6 +4035,7 @@ function GroupsView({
           onAddMember={onAddMember}
           onRemoveMember={onRemoveMember}
           onUpdateRole={onUpdateRole}
+          onManageTrial={onManageTrial}
           requestConfirm={requestConfirm}
           membersLoading={loadingMembersId === activeGroup?.id}
         />
@@ -3594,6 +4053,7 @@ function GroupMembersModal({
   onAddMember,
   onRemoveMember,
   onUpdateRole,
+  onManageTrial,
   requestConfirm,
   membersLoading,
 }: {
@@ -3611,9 +4071,11 @@ function GroupMembersModal({
   ) => void | Promise<void>;
   onRemoveMember: (memberId: string) => void;
   onUpdateRole: (memberId: string, role: GroupRole) => void;
+  onManageTrial: (action: TrialManageAction, groupEmail?: string, email?: string) => Promise<void>;
   requestConfirm: (request: ConfirmRequest) => void;
   membersLoading: boolean;
 }) {
+  const nowMs = useNowTick(30_000);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [role, setRole] = useState<GroupRole>("member");
@@ -3621,10 +4083,10 @@ function GroupMembersModal({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
 
-  // Nhóm học thử (hoặc CTV — chỉ thao tác nhóm học thử) → cần ô "Khóa học thử".
+  // Nhóm học thử (hoặc CTV — chỉ thao tác nhóm học thử) → cần ô "Khóa học thử" + đếm ngược 24h.
   const showTrial = group.kind === "trial" || !isAdmin;
-  const courseByEmail = new Map(
-    trialRecords.map((record) => [record.studentEmail.trim().toLowerCase(), record.trialCourse]),
+  const trialByEmail = new Map(
+    trialRecords.map((record) => [record.studentEmail.trim().toLowerCase(), record]),
   );
 
   async function submit(event: FormEvent) {
@@ -3651,6 +4113,15 @@ function GroupMembersModal({
         <p className="member-modal-sub">
           {group.groupEmail} · {members.length} thành viên
         </p>
+        {showTrial ? (
+          <div className="trial-policy-banner">
+            <Clock3 size={16} aria-hidden="true" />
+            <span>
+              Nhóm học thử 24h: học viên mới thêm sẽ tự động rời nhóm sau đúng{" "}
+              <strong>24 giờ</strong> (giữ nguyên tài khoản nội bộ &amp; Quản lý/Chủ sở hữu; tự hủy nếu chuyển Đã đăng ký).
+            </span>
+          </div>
+        ) : null}
         <form className="member-add-row" onSubmit={submit}>
           <input
             className="input"
@@ -3695,12 +4166,13 @@ function GroupMembersModal({
         </form>
         {error ? <p className="status-note danger">{error}</p> : null}
         <div className="table-wrap">
-          <table className="data-table member-table">
+          <table className="data-table member-table mobile-card-table">
             <thead>
               <tr>
                 <th scope="col">Email</th>
                 <th scope="col">Tên</th>
                 {showTrial ? <th scope="col">Khóa học thử</th> : null}
+                {showTrial ? <th scope="col">Hẹn 24h</th> : null}
                 <th scope="col">Role</th>
                 <th scope="col"></th>
               </tr>
@@ -3708,73 +4180,105 @@ function GroupMembersModal({
             <tbody>
               {membersLoading ? (
                 <tr className="skeleton-row">
-                  <td colSpan={showTrial ? 5 : 4}>
+                  <td colSpan={showTrial ? 6 : 4}>
                     <span className="skeleton-line" aria-hidden="true" />
                     <span className="skeleton-line short" aria-hidden="true" />
                     <span className="skeleton-text">Đang tải thành viên…</span>
                   </td>
                 </tr>
               ) : members.length ? (
-                members.map((member) => (
-                  <tr key={member.id}>
-                    <td data-label="Email">
-                      <strong>{member.email}</strong>
-                    </td>
-                    <td data-label="Tên">{member.name ?? "-"}</td>
-                    {showTrial ? (
-                      <td data-label="Khóa học thử">
-                        {courseByEmail.get(member.email.trim().toLowerCase()) || "-"}
+                members.map((member) => {
+                  const trialRecord = showTrial
+                    ? trialByEmail.get(member.email.trim().toLowerCase())
+                    : undefined;
+                  const countdown = trialRecord ? formatTrialCountdown(trialRecord, nowMs) : null;
+                  return (
+                    <tr key={member.id}>
+                      <td className="card-primary" data-label="Email">
+                        <strong>{member.email}</strong>
                       </td>
-                    ) : null}
-                    <td data-label="Role">
-                      {isAdmin ? (
-                        <select
-                          className="select compact"
-                          value={member.role}
-                          onChange={(event) =>
-                            onUpdateRole(member.id, event.target.value as GroupRole)
-                          }
-                          aria-label={`Đổi role của ${member.email}`}
-                        >
-                          <option value="member">Thành viên</option>
-                          <option value="manager">Quản lý</option>
-                          <option value="owner">Chủ sở hữu</option>
-                        </select>
-                      ) : (
-                        <span className="tag">
-                          {member.role === "owner"
-                            ? "Chủ sở hữu"
-                            : member.role === "manager"
-                              ? "Quản lý"
-                              : "Thành viên"}
-                        </span>
-                      )}
-                    </td>
-                    <td className="row-actions">
-                      {isAdmin ? (
-                        <button
-                          className="mini-button ghost"
-                          type="button"
-                          onClick={() =>
-                            requestConfirm({
-                              title: "Xóa thành viên",
-                              message: `Xóa ${member.email} khỏi nhóm ${group.name}?`,
-                              confirmLabel: "Xóa",
-                              danger: true,
-                              onConfirm: () => onRemoveMember(member.id),
-                            })
-                          }
-                        >
-                          <X size={14} />
-                          Xóa
-                        </button>
+                      <td data-label="Tên">{trialRecord?.studentName || member.name || "-"}</td>
+                      {showTrial ? (
+                        <td data-label="Khóa học thử">{trialRecord?.trialCourse || "-"}</td>
                       ) : null}
-                    </td>
-                  </tr>
-                ))
+                      {showTrial ? (
+                        <td data-label="Hẹn 24h">
+                          {member.role !== "member" ? (
+                            <span className="trial-kick-pill tone-info">Giữ ({member.role})</span>
+                          ) : countdown ? (
+                            <span
+                              className={`trial-kick-pill tone-${countdown.tone}`}
+                              title={countdown.sublabel}
+                            >
+                              {countdown.label}
+                            </span>
+                          ) : (
+                            <span className="table-subtext">-</span>
+                          )}
+                        </td>
+                      ) : null}
+                      <td data-label="Role">
+                        {isAdmin ? (
+                          <select
+                            className="select compact"
+                            value={member.role}
+                            onChange={(event) =>
+                              onUpdateRole(member.id, event.target.value as GroupRole)
+                            }
+                            aria-label={`Đổi role của ${member.email}`}
+                          >
+                            <option value="member">Thành viên</option>
+                            <option value="manager">Quản lý</option>
+                            <option value="owner">Chủ sở hữu</option>
+                          </select>
+                        ) : (
+                          <span className="tag">
+                            {member.role === "owner"
+                              ? "Chủ sở hữu"
+                              : member.role === "manager"
+                                ? "Quản lý"
+                                : "Thành viên"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="row-actions card-actions">
+                        {isAdmin && showTrial && trialRecord ? (
+                          <button
+                            className="mini-button"
+                            type="button"
+                            onClick={() =>
+                              void onManageTrial("extend_24h", group.groupEmail, member.email)
+                            }
+                            title="Gia hạn thêm 24 giờ học thử"
+                          >
+                            +24h
+                          </button>
+                        ) : null}
+                        {isAdmin ? (
+                          <button
+                            className="mini-button ghost"
+                            type="button"
+                            onClick={() =>
+                              requestConfirm({
+                                title: "Xóa thành viên",
+                                message: `Xóa ${member.email} khỏi nhóm ${group.name}?`,
+                                confirmLabel: "Xóa",
+                                danger: true,
+                                onConfirm: () => onRemoveMember(member.id),
+                              })
+                            }
+                          >
+                            <X size={14} />
+                            Xóa
+                          </button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <EmptyTableRow
-                  colSpan={showTrial ? 5 : 4}
+                  colSpan={showTrial ? 6 : 4}
                   label="Chưa có thành viên. Thêm email phía trên."
                 />
               )}
@@ -4034,7 +4538,7 @@ function JobsView({
           action={`${ctvJobCount} thao tác từ CTV · ${jobs.length} tổng cộng`}
         />
         {jobs.length ? (
-          <DataTable className="jobs-table">
+          <DataTable className="jobs-table mobile-card-table">
             <thead>
               <tr>
                 <th scope="col">Người thực hiện</th>
@@ -4050,7 +4554,7 @@ function JobsView({
             <tbody>
               {jobs.map((job) => (
                 <tr key={job.id}>
-                  <td data-label="Người thực hiện">
+                  <td className="card-primary" data-label="Người thực hiện">
                     <strong>{actorLabel(job)}</strong>
                     <span className="table-subtext">{job.actorEmail || (job.actorRole === "ctv" ? "CTV" : "Admin")}</span>
                   </td>
@@ -4062,7 +4566,7 @@ function JobsView({
                   </td>
                   <td data-label="Thời gian">{jobTime(job.finishedAt || job.createdAt)}</td>
                   <td data-label="Chi tiết">{job.error ?? job.detail ?? "-"}</td>
-                  <td className="row-actions">
+                  <td className="row-actions card-actions">
                     {job.origin !== "ctv_activity" &&
                     (job.status === "failed" || job.status === "needs_session") ? (
                       <button className="mini-button" type="button" onClick={() => onRetryJob(job.id)}>
@@ -4232,17 +4736,17 @@ function TransactionRow({
   if (compact) {
     return (
       <tr>
-        <td>
+        <td className="card-primary" data-label="Gmail học viên">
           <strong>{student?.gmail}</strong>
           <span className="table-subtext">{student?.name}</span>
         </td>
-        <td>{ctv?.name}</td>
-        <td>{enrollment.courseType}</td>
-        <td className="numeric money-cell">{currency(enrollment.ownerShare)}</td>
-        <td>
+        <td data-label="CTV">{ctv?.name}</td>
+        <td data-label="Môn/Combo">{enrollment.courseType}</td>
+        <td className="numeric money-cell" data-label="Anh nhận">{currency(enrollment.ownerShare)}</td>
+        <td data-label="Tiền">
           <PaymentBadge status={enrollment.paymentStatus} />
         </td>
-        <td className="row-actions">
+        <td className="row-actions card-actions">
           <button className="mini-button" type="button" onClick={() => onTogglePayment(enrollment.id)}>
             {enrollment.paymentStatus === "received" ? "Hoàn tác" : "Đã nhận"}
           </button>
@@ -4253,17 +4757,18 @@ function TransactionRow({
 
   return (
     <tr>
-      <td>{shortDate(enrollment.date)}</td>
-      <td>
+      <td data-label="Ngày">{shortDate(enrollment.date)}</td>
+      <td className="card-primary" data-label="Gmail học viên">
         <strong>{student?.gmail}</strong>
         <span className="table-subtext">{student?.name}</span>
       </td>
-      <td>
+      <td data-label="CTV">
         {onChangeCtv ? (
           <select
             className="inline-select"
             value={ctv?.email ?? ""}
             onChange={(e) => onChangeCtv(enrollment.id, e.target.value)}
+            aria-label={`Đổi CTV cho ${student?.gmail ?? "giao dịch"}`}
           >
             {ctvOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -4275,18 +4780,18 @@ function TransactionRow({
           ctv?.name
         )}
       </td>
-      <td>{group?.name ?? enrollment.courseType}</td>
-      <td className="numeric money-cell">{currency(enrollment.tuition)}</td>
-      <td className="numeric money-cell debt">{currency(enrollment.ownerShare)}</td>
-      <td>
+      <td data-label="Môn/Combo">{group?.name ?? enrollment.courseType}</td>
+      <td className="numeric money-cell" data-label="Học phí">{currency(enrollment.tuition)}</td>
+      <td className="numeric money-cell debt" data-label="Anh nhận">{currency(enrollment.ownerShare)}</td>
+      <td data-label="Tiền">
         <button className="status-button" type="button" onClick={() => onTogglePayment(enrollment.id)}>
           <PaymentBadge status={enrollment.paymentStatus} />
         </button>
       </td>
-      <td>
+      <td data-label="Google Group">
         <StatusBadge variant="info">{group?.groupEmail ?? "Chưa gán"}</StatusBadge>
       </td>
-      <td className="row-actions">
+      <td className="row-actions card-actions">
         {onEditTransaction ? (
           <button className="mini-button" type="button" onClick={() => onEditTransaction(enrollment.id)}>
             <Pencil size={14} />
@@ -4556,7 +5061,7 @@ function EnrollmentModal({
     courseType: type === "paid" ? firstGroup?.name ?? "" : "Học thử",
     tuition: String(firstPaid?.priceHint ?? 0),
     date: todayISO(),
-    trialEndDate: addDaysISO(7),
+    trialEndDate: addDaysISO(1),
     note: "",
   });
 
@@ -4730,7 +5235,16 @@ function EnrollmentModal({
           onChange={(date) => setForm({ ...form, date })}
         />
         {type === "trial" ? (
-          <TextField label="Ngày kết thúc" value={form.trialEndDate} type="date" required onChange={(trialEndDate) => setForm({ ...form, trialEndDate })} />
+          <div className="trial-policy-banner full-span">
+            <Clock3 size={16} aria-hidden="true" />
+            <div>
+              <strong>Thời hạn tự động: đúng 24 giờ (1 ngày)</strong>
+              <span>
+                Dự kiến kick tự động lúc {formatDateTimeVi(Date.now() + TRIAL_WINDOW_MS)}. Nếu
+                chuyển sang Đã đăng ký sẽ tự hủy lịch kick.
+              </span>
+            </div>
+          </div>
         ) : null}
         <TextField label="Ghi chú" value={form.note} onChange={(note) => setForm({ ...form, note })} />
         {type === "paid" ? (
@@ -4765,13 +5279,30 @@ function ModalShell({
   children: React.ReactNode;
   onClose: () => void;
 }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
   return (
-    <div className="modal-backdrop" role="presentation">
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <section className="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div className="modal-head">
           <h2 id="modal-title">{title}</h2>
-          <button className="icon-button" type="button" title="Đóng" onClick={onClose}>
-            <X size={18} />
+          <button className="icon-button" type="button" title="Đóng" aria-label="Đóng" onClick={onClose}>
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
         {children}
@@ -4797,7 +5328,9 @@ function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; onClose:
   };
   return (
     <ModalShell title={request.title} onClose={handleClose}>
-      <p className="confirm-message">{request.message}</p>
+      <div className="modal-body confirm-body">
+        <p className="confirm-message">{request.message}</p>
+      </div>
       <div className="modal-actions">
         <button className="button ghost" type="button" onClick={handleClose}>
           <X size={17} />
@@ -5199,208 +5732,6 @@ function InlineStat({ label, value, strong = false }: { label: string; value: st
     <div className={strong ? "inline-stat strong" : "inline-stat"}>
       <span>{label}</span>
       <strong>{value}</strong>
-    </div>
-  );
-}
-
-type TrendPoint = { date: string; revenue: number; share: number };
-type TrendRange = 30 | 90 | 180 | "all";
-
-const trendRangeOptions: Array<{ value: TrendRange; label: string }> = [
-  { value: 30, label: "30 ngày" },
-  { value: 90, label: "90 ngày" },
-  { value: 180, label: "180 ngày" },
-  { value: "all", label: "Tất cả" },
-];
-
-function compactMoney(value: number) {
-  const abs = Math.abs(value);
-  const sign = value < 0 ? "-" : "";
-  const format = (amount: number, digits = 1) =>
-    amount.toLocaleString("vi-VN", {
-      maximumFractionDigits: digits,
-      minimumFractionDigits: amount < 10 && amount % 1 !== 0 ? 1 : 0,
-    });
-
-  if (abs >= 1_000_000_000) return `${sign}${format(abs / 1_000_000_000)} tỷ`;
-  if (abs >= 1_000_000) return `${sign}${format(abs / 1_000_000)}tr`;
-  if (abs >= 1_000) return `${sign}${format(abs / 1_000)}k`;
-  return `${sign}${format(abs, 0)}đ`;
-}
-
-function TrendChart({ data }: { data: TrendPoint[] }) {
-  const [active, setActive] = useState<number | null>(null);
-  const [range, setRange] = useState<TrendRange>(30);
-
-  if (!data.length) {
-    return <EmptyState label="Chưa có doanh thu." />;
-  }
-
-  const visibleData = range === "all" ? data : data.slice(-range);
-  const padX = 8;
-  const spanX = 100 - padX * 2;
-  const topY = 18;
-  const baseY = 76;
-  const max = Math.max(...visibleData.map((item) => item.share), 1);
-  const xAt = (index: number) =>
-    visibleData.length === 1 ? 50 : padX + (index / (visibleData.length - 1)) * spanX;
-  const yAt = (value: number) => baseY - (value / max) * (baseY - topY);
-
-  const line = visibleData.map((item, index) => `${xAt(index)},${yAt(item.share)}`).join(" ");
-  const area = `M${xAt(0)} ${baseY} L${line.replaceAll(" ", " L")} L${xAt(visibleData.length - 1)} ${baseY} Z`;
-
-  const totalShare = visibleData.reduce((sum, item) => sum + item.share, 0);
-  const totalRevenue = visibleData.reduce((sum, item) => sum + item.revenue, 0);
-  const avgShare = Math.round(totalShare / visibleData.length);
-  const bestIndex = visibleData.reduce((best, item, index) => (item.share > visibleData[best].share ? index : best), 0);
-  const firstDate = shortDate(visibleData[0].date).slice(0, 5);
-  const lastDate = shortDate(visibleData[visibleData.length - 1].date).slice(0, 5);
-  const rangeLabel = visibleData.length === 1 ? firstDate : `${firstDate} - ${lastDate}`;
-
-  const labelCount = visibleData.length <= 12 ? visibleData.length : visibleData.length <= 45 ? 6 : visibleData.length <= 120 ? 5 : 6;
-  const labelIndexes = Array.from(
-    new Set(
-      Array.from({ length: labelCount }, (_, index) =>
-        labelCount <= 1 ? 0 : Math.round((index * (visibleData.length - 1)) / (labelCount - 1)),
-      ),
-    ),
-  );
-  const pointLabelCount = visibleData.length <= 8 ? visibleData.length : visibleData.length <= 45 ? 8 : 6;
-  const pointLabelIndexes = Array.from(
-    new Set(
-      Array.from({ length: pointLabelCount }, (_, index) =>
-        pointLabelCount <= 1 ? 0 : Math.round((index * (visibleData.length - 1)) / (pointLabelCount - 1)),
-      ),
-    ),
-  );
-
-  const activeItem = active != null ? visibleData[active] ?? null : null;
-  const activeLabelIndex = active != null && !pointLabelIndexes.includes(active) ? active : null;
-  const positiveDays = visibleData.filter((item) => item.share > 0).length;
-  const statItems = [
-    { label: "Doanh số", value: currency(totalRevenue), note: "Tổng học phí" },
-    { label: "TB/ngày", value: currency(avgShare), note: `${positiveDays}/${visibleData.length} ngày có thu` },
-    {
-      label: `Cao nhất · ${shortDate(visibleData[bestIndex].date).slice(0, 5)}`,
-      value: currency(visibleData[bestIndex].share),
-      note: "Đỉnh trong kỳ",
-    },
-  ];
-
-  const onMove = (event: MouseEvent<HTMLDivElement>) => {
-    if (visibleData.length === 1) return setActive(0);
-    const rect = event.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    setActive(Math.round(ratio * (visibleData.length - 1)));
-  };
-
-  return (
-    <div className="trend-chart">
-      <div className="trend-chart-header">
-        <div className="trend-chart-range">
-          <span>{visibleData.length}/{data.length} ngày</span>
-          <strong>{rangeLabel}</strong>
-          <small>Thu nhập hiển thị theo đường line</small>
-        </div>
-        <div className="chart-range-tabs" role="group" aria-label="Khoảng thời gian doanh thu">
-          {trendRangeOptions.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className={range === option.value ? "active" : ""}
-              aria-pressed={range === option.value}
-              onClick={() => {
-                setRange(option.value);
-                setActive(null);
-              }}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="chart-overview">
-        <div className="chart-overview-main">
-          <span>Anh nhận trong kỳ</span>
-          <strong>{currency(totalShare)}</strong>
-          <small>{positiveDays}/{visibleData.length} ngày phát sinh doanh thu</small>
-        </div>
-        <div className="chart-stats">
-          {statItems.map((item) => (
-            <div key={item.label}>
-              <span>{item.label}</span>
-              <strong>{item.value}</strong>
-              <small>{item.note}</small>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="chart-body">
-        <div className="chart-plot-card excel-line-card">
-          <div className="chart-plot-toolbar">
-            <span>Thu nhập theo ngày</span>
-            <strong>
-              {activeItem
-                ? `${shortDate(activeItem.date)} · ${currency(activeItem.share)}`
-                : `Đỉnh ${currency(visibleData[bestIndex].share)}`}
-            </strong>
-          </div>
-          <div className="chart-plot excel-line-plot" onMouseMove={onMove} onMouseLeave={() => setActive(null)}>
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Biểu đồ doanh thu theo ngày">
-              <path d={`M${padX} ${topY} H${100 - padX}`} className="chart-grid light" />
-              <path d={`M${padX} ${(topY + baseY) / 2} H${100 - padX}`} className="chart-grid" />
-              <path d={`M${padX} ${baseY} H${100 - padX}`} className="chart-axis" />
-              <path d={area} className="chart-area" />
-              <polyline points={line} className="chart-line" />
-              {activeItem ? (
-                <>
-                  <path d={`M${xAt(active as number)} ${topY} V${baseY}`} className="chart-guide" />
-                  <circle cx={xAt(active as number)} cy={yAt(activeItem.share)} r="2.25" className="chart-dot active" />
-                </>
-              ) : null}
-            </svg>
-            <div className="chart-value-labels" aria-hidden="true">
-              {pointLabelIndexes.map((index) => (
-                <span
-                  key={index}
-                  className="chart-value-label"
-                  style={{ left: `${xAt(index)}%`, top: `${yAt(visibleData[index].share)}%` }}
-                >
-                  {compactMoney(visibleData[index].share)}
-                </span>
-              ))}
-              {activeLabelIndex != null ? (
-                <span
-                  className="chart-value-label active"
-                  style={{ left: `${xAt(activeLabelIndex)}%`, top: `${yAt(visibleData[activeLabelIndex].share)}%` }}
-                >
-                  {compactMoney(visibleData[activeLabelIndex].share)}
-                </span>
-              ) : null}
-            </div>
-            {activeItem ? (
-              <div
-                className="chart-tooltip"
-                style={{ left: `${xAt(active as number)}%` }}
-                data-flip={xAt(active as number) > 65 ? "left" : xAt(active as number) < 35 ? "right" : "center"}
-              >
-                <span>{shortDate(activeItem.date)}</span>
-                <strong>{currency(activeItem.share)}</strong>
-                <small>{currency(activeItem.revenue)} doanh số</small>
-              </div>
-            ) : null}
-            <div className="chart-xlabels">
-              {labelIndexes.map((index) => (
-                <span key={index} style={{ left: `${xAt(index)}%` }}>
-                  {shortDate(visibleData[index].date).slice(0, 5)}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

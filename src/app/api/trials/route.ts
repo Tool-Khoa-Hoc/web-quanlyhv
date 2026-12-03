@@ -7,7 +7,12 @@ import {
   getCtvTrialGroupKeys,
   getDirectory,
 } from "@/lib/google-admin";
-import { rejectCrossSiteMutation, requireGroupAccess, requireSession } from "@/lib/api-guard";
+import {
+  rejectCrossSiteMutation,
+  requireAdmin,
+  requireGroupAccess,
+  requireSession,
+} from "@/lib/api-guard";
 import { recordCtvActivity } from "@/lib/activity-store";
 import {
   checkRateLimit,
@@ -19,7 +24,18 @@ import {
 } from "@/lib/validation";
 import { KvStoreError } from "@/lib/kv";
 import {
+  executeTrialKick,
+  isInternalDomainEmail,
+  sweepDueTrials,
+} from "@/lib/trial-kick";
+import {
+  cancelTrialWorkflowRun,
+  scheduleTrialAutoKick,
+} from "@/lib/trial-scheduler";
+import {
   TrialStoreError,
+  cancelTrialAutoKick,
+  extendTrialRecord,
   isTrialStoreConfigured,
   listTrialRecords,
   updateTrialStatus,
@@ -30,6 +46,8 @@ import type { ApiMember, ApiGroupRole } from "@/lib/admin-types";
 export const dynamic = "force-dynamic";
 
 const VALID_STATUS = ["dang_thu", "da_dang_ky", "khong_dang_ky"];
+const VALID_ACTIONS = ["kick_now", "cancel_kick", "extend_24h", "sweep_due"] as const;
+type TrialManageAction = (typeof VALID_ACTIONS)[number];
 
 function handleError(error: unknown) {
   if (error instanceof TrialStoreError || error instanceof KvStoreError) {
@@ -40,12 +58,15 @@ function handleError(error: unknown) {
 }
 
 // GET /api/trials → danh sách record học thử (đồng bộ chung).
-//  - Admin: tất cả. CTV: chỉ nhóm học thử của họ (fail-closed nếu chưa cấu hình).
+// Tự động quét bù các bản ghi quá hạn 24h trước khi trả về.
 export async function GET() {
   const session = await requireSession();
   if (session instanceof NextResponse) return session;
   if (!isTrialStoreConfigured()) return NextResponse.json({ records: [] });
   try {
+    await sweepDueTrials().catch((err) => {
+      console.error("[trials:get-sweep]", err);
+    });
     const records = await listTrialRecords();
     if (session.role === "admin") {
       return NextResponse.json({ records });
@@ -61,8 +82,8 @@ export async function GET() {
   }
 }
 
-// POST /api/trials  body { groupKey, email, name?, trialCourse? }
-//  → thêm thành viên vào Google Group + ghi record học thử lên Sheet (gắn email CTV).
+// POST /api/trials  body { groupKey, email, name?, trialCourse?, ctvEmail?, ctvName? }
+//  → thêm thành viên vào Google Group học thử + sheet-hoc-dtht + lưu record + hẹn workflow kick sau 24 giờ.
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
     groupKey?: string;
@@ -93,8 +114,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Thao tác quá nhanh, thử lại sau." }, { status: 429 });
   }
 
-  // Mặc định gắn người đang đăng nhập. Riêng admin được phép gắn cho 1 CTV (domain) khác.
-  // Validate ctvEmail để tránh ghi attribution bẩn vào Redis (stored-XSS/log-spoof sau này render).
+  const isInternal = isInternalDomainEmail(email);
+  if (isInternal && session.role !== "admin") {
+    return NextResponse.json(
+      { error: "Không thể thêm tài khoản nội bộ domain vào luồng học thử." },
+      { status: 403 },
+    );
+  }
+
   const rawCtvEmail = body.ctvEmail ? normalizeEmail(body.ctvEmail) : "";
   const requestedCtvEmail = rawCtvEmail && isValidEmail(rawCtvEmail) ? rawCtvEmail : "";
   const requestedCtvName = body.ctvName?.trim().slice(0, 120) ?? "";
@@ -120,7 +147,9 @@ export async function POST(request: Request) {
     };
     try {
       const res = await ensureGroupMember(directory, groupKey, email, "MEMBER");
-      await ensureSheetHocDthtMember(directory, email, groupKey, { sourceAuthorized: true });
+      if (!isInternal) {
+        await ensureSheetHocDthtMember(directory, email, groupKey, { sourceAuthorized: true });
+      }
       member = {
         id: res.id ?? "",
         email: res.email ?? email,
@@ -129,12 +158,15 @@ export async function POST(request: Request) {
         type: res.type ?? "",
       };
     } catch (insertError) {
-      // ensureGroupMember absorbs 409, so any remaining error should stop the request.
       const code = (insertError as { code?: number }).code;
       if (code !== 409) throw insertError;
     }
 
-    const record = await upsertTrialRecord({
+    if (isInternal) {
+      return NextResponse.json({ member, record: null, skippedAutoKick: true }, { status: 201 });
+    }
+
+    const { record, previousWorkflowRunId } = await upsertTrialRecord({
       timestamp: new Date().toISOString(),
       groupEmail: groupKey.slice(0, 254),
       studentEmail: email,
@@ -144,14 +176,19 @@ export async function POST(request: Request) {
       ctvName: attributedName.slice(0, 120),
     });
 
+    const runId = await scheduleTrialAutoKick(record, previousWorkflowRunId);
+    if (runId) {
+      record.workflowRunId = runId;
+    }
+
     await recordCtvActivity(session, {
       type: "add_member",
       groupEmail: groupKey,
       studentGmail: email,
       status: "done",
       detail: body.trialCourse?.trim()
-        ? `Thêm học thử: ${body.trialCourse.trim()}`
-        : "Thêm thành viên học thử",
+        ? `Thêm học thử 24h: ${body.trialCourse.trim()}`
+        : "Thêm thành viên học thử (tự kick sau 24h)",
     });
 
     return NextResponse.json({ member, record }, { status: 201 });
@@ -171,9 +208,12 @@ export async function POST(request: Request) {
   }
 }
 
-// PATCH /api/trials  body { groupKey, email, status } → đổi trạng thái học thử.
+// PATCH /api/trials
+//  - { groupKey, email, status } → đổi trạng thái học thử (nếu "da_dang_ky" sẽ tự hủy kick 24h).
+//  - { action: "kick_now" | "cancel_kick" | "extend_24h" | "sweep_due", groupKey?, email? } (Admin only).
 export async function PATCH(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
+    action?: string;
     groupKey?: string;
     email?: string;
     status?: string;
@@ -181,6 +221,85 @@ export async function PATCH(request: Request) {
   if (isJsonBodyTooLarge(body, 8_000)) {
     return NextResponse.json({ error: "Payload quá lớn." }, { status: 413 });
   }
+
+  const action = body.action?.trim() as TrialManageAction | undefined;
+  if (action) {
+    if (!VALID_ACTIONS.includes(action)) {
+      return NextResponse.json({ error: "Thao tác không hợp lệ." }, { status: 400 });
+    }
+    const session = await requireAdmin();
+    if (session instanceof NextResponse) return session;
+    const crossSite = rejectCrossSiteMutation(request);
+    if (crossSite) return crossSite;
+    const rl = checkRateLimit(rateLimitKey(request, `trials:${action}`, session.email), 30, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json({ error: "Thao tác quá nhanh, thử lại sau." }, { status: 429 });
+    }
+
+    if (action === "sweep_due") {
+      try {
+        const sweep = await sweepDueTrials();
+        return NextResponse.json({ ok: true, sweep });
+      } catch (error) {
+        return handleError(error);
+      }
+    }
+
+    const groupKey = body.groupKey?.trim() ?? "";
+    const email = body.email ? normalizeEmail(body.email) : "";
+    if (!isValidGroupKey(groupKey) || !isValidEmail(email)) {
+      return NextResponse.json({ error: "groupKey hoặc email không hợp lệ." }, { status: 400 });
+    }
+
+    try {
+      if (action === "kick_now") {
+        const { cancelledWorkflowRunId } = await cancelTrialAutoKick(groupKey, email, "cancelled");
+        await cancelTrialWorkflowRun(cancelledWorkflowRunId);
+        const result = await executeTrialKick({
+          groupEmail: groupKey,
+          studentEmail: email,
+          force: true,
+          actorEmail: session.email,
+          actorName: session.name,
+        });
+        return NextResponse.json({ ok: true, result });
+      }
+
+      if (action === "cancel_kick") {
+        const { record, cancelledWorkflowRunId } = await cancelTrialAutoKick(
+          groupKey,
+          email,
+          "cancelled",
+        );
+        if (!record) {
+          return NextResponse.json({ error: "Không tìm thấy record học thử." }, { status: 404 });
+        }
+        await cancelTrialWorkflowRun(cancelledWorkflowRunId);
+        return NextResponse.json({ ok: true, record });
+      }
+
+      if (action === "extend_24h") {
+        const extended = await extendTrialRecord(groupKey, email);
+        if (!extended) {
+          return NextResponse.json({ error: "Không tìm thấy record học thử." }, { status: 404 });
+        }
+        const directory = getDirectory();
+        await ensureGroupMember(directory, groupKey, email, "MEMBER");
+        if (!isInternalDomainEmail(email)) {
+          await ensureSheetHocDthtMember(directory, email, groupKey, { sourceAuthorized: true });
+        }
+        const runId = await scheduleTrialAutoKick(
+          extended.record,
+          extended.previousWorkflowRunId,
+        );
+        if (runId) extended.record.workflowRunId = runId;
+        return NextResponse.json({ ok: true, record: extended.record });
+      }
+    } catch (error) {
+      return handleError(error);
+    }
+  }
+
   const groupKey = body.groupKey?.trim() ?? "";
   const email = body.email ? normalizeEmail(body.email) : "";
   const status = body.status?.trim() ?? "";
@@ -201,8 +320,8 @@ export async function PATCH(request: Request) {
   }
 
   try {
-    const ok = await updateTrialStatus(groupKey, email, status);
-    if (!ok) {
+    const result = await updateTrialStatus(groupKey, email, status);
+    if (!result.updated) {
       await recordCtvActivity(session, {
         type: "update_trial_status",
         groupEmail: groupKey,
@@ -213,12 +332,18 @@ export async function PATCH(request: Request) {
       });
       return NextResponse.json({ error: "Không tìm thấy record học thử." }, { status: 404 });
     }
+    if (result.cancelledWorkflowRunId) {
+      await cancelTrialWorkflowRun(result.cancelledWorkflowRunId);
+    }
     await recordCtvActivity(session, {
       type: "update_trial_status",
       groupEmail: groupKey,
       studentGmail: email,
       status: "done",
-      detail: `Chuyển trạng thái thành ${status}`,
+      detail:
+        status === "da_dang_ky"
+          ? "Chuyển trạng thái thành Đã đăng ký (tự hủy hẹn kick 24h)"
+          : `Chuyển trạng thái thành ${status}`,
     });
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -234,4 +359,3 @@ export async function PATCH(request: Request) {
     return handleError(error);
   }
 }
-

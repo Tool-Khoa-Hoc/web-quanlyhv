@@ -100,7 +100,7 @@ export interface GroupJob {
   detail?: string;
   actorEmail?: string;
   actorName?: string;
-  actorRole?: "admin" | "ctv";
+  actorRole?: "admin" | "ctv" | "system";
   origin?: "automation" | "ctv_activity";
   createdAt: string;
   finishedAt?: string;

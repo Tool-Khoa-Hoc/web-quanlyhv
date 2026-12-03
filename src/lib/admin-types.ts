@@ -66,7 +66,17 @@ export interface DomainMember {
 // Trạng thái học thử (khớp TrialResult ở types.ts).
 export type TrialStatus = "dang_thu" | "da_dang_ky" | "khong_dang_ky";
 
-// 1 dòng trong Google Sheet kho học thử. Dùng chung server (sheets.ts) lẫn client.
+// Trạng thái hẹn giờ tự động kick sau 24 giờ (1 ngày).
+export type TrialAutoKickStatus =
+  | "scheduled"
+  | "kicked"
+  | "cancelled"
+  | "skipped_registered"
+  | "skipped_internal"
+  | "skipped_privileged"
+  | "failed";
+
+// 1 dòng học thử đồng bộ (lưu trên Upstash Redis / Vercel KV).
 export interface TrialRecord {
   timestamp: string;
   groupEmail: string;
@@ -76,4 +86,11 @@ export interface TrialRecord {
   ctvEmail: string;
   ctvName: string;
   status: string;
+  expiresAt?: string;
+  trialToken?: string;
+  workflowRunId?: string;
+  autoKickStatus?: TrialAutoKickStatus;
+  autoKickAt?: string;
+  autoKickError?: string;
+  removedSheetHocDtht?: boolean;
 }

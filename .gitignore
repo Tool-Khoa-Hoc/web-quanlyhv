@@ -23,8 +23,9 @@ secrets/
 *.pem
 *.key
 
-# ===== Vercel =====
+# ===== Vercel & Workflow =====
 .vercel
+.workflow-data/
 
 # ===== Prisma (file DB local nếu dùng SQLite) =====
 *.db
@@ -54,3 +55,4 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+/.swc

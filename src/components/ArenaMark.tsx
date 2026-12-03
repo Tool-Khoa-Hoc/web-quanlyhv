@@ -20,8 +20,10 @@ export function ArenaMark({
       height={size ?? "100%"}
       role="img"
       aria-label={title}
+      focusable="false"
       style={{ display: "block" }}
     >
+      <title>{title}</title>
       {/* vòng ngoài — thành đấu trường */}
       <circle cx="24" cy="24" r="20.6" fill="none" stroke="#12241f" strokeWidth="2.4" />
       {/* vòng trong mảnh — bậc khán đài */}

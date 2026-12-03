@@ -5,9 +5,13 @@ import {
   ensureGroupMember,
   ensureSheetHocDthtMember,
   getDirectory,
+  isCtvTrialGroup,
 } from "@/lib/google-admin";
 import { rejectCrossSiteMutation, requireGroupAccess } from "@/lib/api-guard";
 import { recordCtvActivity } from "@/lib/activity-store";
+import { isInternalDomainEmail } from "@/lib/trial-kick";
+import { scheduleTrialAutoKick } from "@/lib/trial-scheduler";
+import { isTrialStoreConfigured, upsertTrialRecord } from "@/lib/trial-store";
 import {
   checkRateLimit,
   isJsonBodyTooLarge,
@@ -122,6 +126,25 @@ export async function POST(
     await ensureSheetHocDthtMember(directory, email, decodedGroupKey, {
       sourceAuthorized: true,
     });
+
+    // Nếu thêm trực tiếp học viên ngoài domain vào nhóm học thử, vẫn gắn hẹn giờ tự kick sau 24h.
+    if (
+      isCtvTrialGroup(decodedGroupKey) &&
+      role === "MEMBER" &&
+      !isInternalDomainEmail(email) &&
+      isTrialStoreConfigured()
+    ) {
+      const { record, previousWorkflowRunId } = await upsertTrialRecord({
+        timestamp: new Date().toISOString(),
+        groupEmail: decodedGroupKey.slice(0, 254),
+        studentEmail: email,
+        studentName: "",
+        trialCourse: "",
+        ctvEmail: session.email,
+        ctvName: session.name,
+      });
+      await scheduleTrialAutoKick(record, previousWorkflowRunId);
+    }
 
     const member: ApiMember = {
       id: addedMember.id ?? "",
